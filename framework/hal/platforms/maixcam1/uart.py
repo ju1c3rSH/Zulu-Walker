@@ -78,34 +78,10 @@ def _ensure_pinmap(port: str) -> None:
 
 
 class MaixCam1Uart:
-    """MaixCAM UART link to the panzer_Brain USART1.
+    """MaixCAM UART adapter (UART0=/dev/ttyS0 A16/A17, UART1=/dev/ttyS1 A19/A18).
 
-    Port map (MaixPy official pin table):
-
-    | Port  | TX  | RX  | Device       | Notes                      |
-    |-------|-----|-----|--------------|----------------------------|
-    | UART0 | A16 | A17 | /dev/ttyS0   | used by this project       |
-    | UART1 | A19 | A18 | /dev/ttyS1   | recommended for custom use |
-
-    This project uses UART0 (/dev/ttyS0, A16/A17) to talk to the Brain with a
-    fixed wiring. A16/A17 default to UART0_TX/UART0_RX (pinmap.md:42), so no
-    pinmap is needed; see the empty ttyS0 entry in _ensure_pinmap.
-
-    Three known UART0 limitations (MaixPy uart.md, "MaixCAM/MaixCAM-Pro
-    serial notes"):
-
-    1. Boot logs print until ``serial ready`` appears. The Brain must discard
-       the boot segment or it may treat startup logs as protocol frames.
-    2. TX (A16) is also the boot-mode detect pin; holding it low prevents
-       booting. In a 3.3V<->5V level shifter, keep TX from being pulled low
-       (leave it floating or use a level-shifter IC). If the board will not
-       boot, check whether A16 is held low.
-    3. UART0 is also the system's default maix protocol port: once claimed,
-       the MaixVision IDE debug channel contends for the same lines. Use SSH
-       (``ssh root@<device-ip>``) for bench debugging or disconnect the IDE.
-       ``app.need_exit()`` travels over the maix protocol channel, so while
-       UART0 is occupied the app may not stop normally from the IDE (use a
-       physical power cut for an emergency stop).
+    Hardware traps on UART0: TX (A16) is the boot-mode pin (must not be pulled
+    low at boot) and UART0 shares lines with the MaixVision IDE debug channel.
     """
 
     def __init__(self, port: str, baudrate: int = 115200) -> None:

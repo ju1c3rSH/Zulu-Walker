@@ -23,25 +23,9 @@ class MaixLcdSink:
                  fps_limit: Optional[float] = None) -> None:
         """Configure a threadless LCD sink.
 
-        Args:
-            display: Platform display exposing ``show()``.
-            interval_ms: Minimum milliseconds between presents. ``None`` or
-                ``0`` disables time gating entirely — presentation is then
-                bounded only by the main-loop cadence and the identity skip.
-            pressure_check: Optional callable returning True to skip a present.
-            pressure_interval_s: Min seconds between pressure_check calls.
-            fps_limit: Legacy rate cap kept for older call sites; when given
-                and ``interval_ms`` is None it is converted to milliseconds.
-
-        Context:
-            ``display_show_interval_ms`` in project_config maps straight to
-            ``interval_ms``: 0/absent means "no throttle", which keeps the
-            1-frame-per-tick behaviour available for boards whose LCD can
-            take it, while slow panels can pin e.g. 100 (10 Hz).
-
-            ``pressure_check`` is downsampled to once per interval: on MaixCAM
-            the underlying query is a syscall, and calling it every flush
-            showed up in the frame budget.
+        ``interval_ms`` (0/None = unthrottled) gates ``show()`` cadence;
+        ``pressure_check`` skips a flush when memory pressure triggers and is
+        downsampled per ``pressure_interval_s`` to avoid per-tick syscalls.
         """
         self._disp = display
         self._min_interval = self._resolve_interval(interval_ms, fps_limit)
@@ -59,20 +43,7 @@ class MaixLcdSink:
     @staticmethod
     def _resolve_interval(interval_ms: Optional[float],
                           fps_limit: Optional[float]) -> float:
-        """Milliseconds between presents -> seconds; 0 means "ungated".
-
-        Args:
-            interval_ms: Explicit interval in milliseconds (wins when set).
-            fps_limit: Legacy frames-per-second cap, used only when
-                ``interval_ms`` is None.
-
-        Returns:
-            Minimum seconds between presents; ``0.0`` disables time gating.
-
-        Context:
-            Malformed config must never throttle silently: bad values fall
-            back to "ungated" instead of raising or pinning a bogus rate.
-        """
+        """Milliseconds (or legacy ``fps_limit``) -> seconds; malformed values fall back to 0.0."""
         if interval_ms is not None:
             try:
                 return max(0.0, float(interval_ms)) / 1000.0
@@ -116,13 +87,7 @@ class MaixLcdSink:
         self._latest = frame
 
     def reset(self) -> None:
-        """Force the next non-None frame to present, bypassing identity skip.
-
-        Context:
-            Call when the content source changes (page switch, camera
-            reconnect) and the composer may reuse the same buffer object
-            for genuinely new content.
-        """
+        """Force the next non-None frame to present even when buffer identity repeats."""
         self._force_next = True
 
     def _under_pressure(self, now: float) -> bool:
@@ -150,8 +115,7 @@ class MaixLcdSink:
                 if self._latest_generation == self._shown_generation:
                     return
             elif frame is self._shown:
-                # Identity skip: the composer reuses buffers between rebuilds,
-                # so an unchanged object means no new content (DISP-05).
+                # Composer reuses buffers across ticks; identical ref = unchanged content.
                 return
         now = time.monotonic()
         if not self._force_next and now - self._last_presented < self._min_interval:

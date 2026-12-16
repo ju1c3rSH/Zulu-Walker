@@ -41,24 +41,10 @@ _DEFAULT_TYPE = "yolov5"
 
 
 class MaixCam1AI:
-    """NPU inference backend for MaixCAM and MaixCAM-Pro.
+    """NPU inference backend for MaixCAM/MaixCAM-Pro (``.cvimodel``, YOLOv5 default).
 
-    Differences from MaixCam2AI:
-
-    1. Model format: CAM1 accepts CVITEK ``.cvimodel`` files (mud key
-       ``model``), not Axera ``.axmodel`` (``model_npu``). The current
-       deployment uses ``model_239147.cvimodel`` (YOLOv5, three classes:
-       yao_gu, yuan_zhu, yuan_tai).
-    2. Model class: ``nn.YOLOv5`` rather than ``nn.YOLO11``. Older firmware may
-       lack YOLOv8/YOLO11; missing types fail explicitly instead of falling
-       back (see the _SLOT_CLASSES comment).
-    3. Constructor: YOLOv5 takes ``model=<mud path>``. ``dual_buff`` is
-       supported and defaults to True on CAM1, but it makes ``detect()``
-       return the previous call's image, adding a one-frame delay (~33 ms at
-       30 fps) to tasks ordered by first appearance. The code disables it in
-       switch().
-    4. Performance: CAM1 has far less NPU compute and memory than CAM2, so the
-       existing low-resolution input configuration is intentional.
+    ``dual_buff=True`` returns the previous call's frame (~33 ms 1-frame lag), so
+    ``switch()`` disables it.
     """
 
     def __init__(self) -> None:

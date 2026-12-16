@@ -1,4 +1,4 @@
-"""MaixCAM2 memory stats adapter (ARCH-07 capability implementation)."""
+"""MaixCAM2 memory stats adapter (heap + CMM)."""
 
 from __future__ import annotations
 

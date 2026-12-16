@@ -12,11 +12,7 @@ from .uart import MaixCam1Uart
 
 
 def create_exit_check():
-    """Return the platform exit predicate for the framework main loop.
-
-    The framework calls this without importing maix itself (ARCH-06).
-    MaixCAM firmware also provides maix.app.need_exit.
-    """
+    """Return the platform exit predicate for the main loop."""
     from maix import app as _app
 
     return _app.need_exit

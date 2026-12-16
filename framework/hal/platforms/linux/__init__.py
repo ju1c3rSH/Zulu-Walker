@@ -121,11 +121,7 @@ def create_battery() -> "NullBattery":
 
 
 def resolve_camera_source(raw_source):
-    """Capability hook (MOD-02): map user-friendly sources to /dev nodes.
-
-    The container probes this by name; platforms without a resolver simply
-    omit it and Machine uses the raw source as-is.
-    """
+    """Map user-friendly camera sources to /dev nodes."""
     try:
         from utils.camera_misc_util import CameraMiscUtil
     except ImportError:
@@ -134,7 +130,7 @@ def resolve_camera_source(raw_source):
 
 
 def create_sys_info():
-    """Capability hook (ARCH-07): /proc/meminfo snapshot, None off-Linux."""
+    """Return /proc/meminfo snapshot reader on Linux, or None elsewhere."""
     from .sysinfo import LinuxSysInfo
 
     return LinuxSysInfo()

@@ -13,24 +13,21 @@ if TYPE_CHECKING:
 
 
 def create_exit_check():
-    """Return the platform exit predicate for the framework main loop.
-
-    The framework calls this without importing maix itself (ARCH-06).
-    """
+    """Return the platform exit predicate for the main loop."""
     from maix import app as _app
 
     return _app.need_exit
 
 
 def create_watchdog(timeout_s: float = 10.0):
-    """Hardware watchdog capability (ARCH-02). Raises when unavailable."""
+    """Create hardware watchdog adapter; raises when unavailable."""
     from .watchdog import MaixWatchdog
 
     return MaixWatchdog(timeout_s=timeout_s)
 
 
 def create_sys_info():
-    """Memory stats capability (ARCH-07): heap + CMM snapshot."""
+    """Return memory stats reader (heap + CMM snapshot)."""
     from .sysinfo import MaixSysInfo
 
     return MaixSysInfo()

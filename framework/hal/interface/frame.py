@@ -1,14 +1,4 @@
-"""Read a frame without knowing which platform produced it.
-
-Three shapes reach the pipeline: a maix Image (zero-copy on the device), a
-``LazyFrame`` proxy, and a BGR ndarray (the desktop, and anywhere cv2 runs).
-They agree on nothing except that a frame has a size and can be copied, which
-is all display composition and inference input preparation need.
-
-Keeping that knowledge here means no consumer has to guess: a wrong guess used
-to surface as ``AttributeError: 'numpy.ndarray' object has no attribute
-'height'`` on one platform and work fine on the other.
-"""
+"""Frame helpers abstracting ``maix.image.Image``, ``LazyFrame``, and BGR ndarray."""
 
 from __future__ import annotations
 

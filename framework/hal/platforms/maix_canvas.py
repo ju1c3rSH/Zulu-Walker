@@ -1,21 +1,7 @@
-"""Canvas backend that draws onto a ``maix.image.Image``.
+"""Canvas backend over ``maix.image.Image`` (``docs/architecture/maixpy_drawing_backend.md``).
 
-The device pipeline paints the HUD straight onto the captured frame, so this
-backend owns the firmware calls.  Two rules from
-``docs/architecture/maixpy_drawing_backend.md`` shape it:
-
-* colours cross the C++ boundary as ``image.Color`` objects, never as tuples.
-  A tuple makes MaixPy raise TypeError, and an outer ``except`` would turn
-  that into a silently blank HUD.
-* ``size`` is a line height in pixels, like every other Canvas, and each
-  backend calibrates its own glyph scale against it.
-
-Text is drawn with ``draw_string`` per frame rather than through a sprite
-cache.  The sprites the old pipeline kept existed to avoid re-rasterising a
-black header bar; that bar is a layout concern and now draws as an opaque
-``Rect`` followed by text, which costs one extra rasterisation per header
-fragment and keeps this backend free of a cache whose invalidation rules
-nobody can check without a device.
+Traps: colors must pass across C++ as ``image.Color`` (raw tuples raise
+TypeError in MaixPy); ``size`` is requested pixel line height.
 """
 
 from __future__ import annotations

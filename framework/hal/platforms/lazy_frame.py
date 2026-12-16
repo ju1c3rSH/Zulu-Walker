@@ -1,26 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Defer maix Image -> BGR ndarray conversion until pixels are actually read.
+"""LazyFrame: defer ``maix.image.image2cv(..., copy=True)`` until pixel access.
 
-The camera once called ``maix.image.image2cv(raw, copy=True)`` on every frame:
-a ~921 KB copy for 640x480x3 costing 9-16 ms on device, the largest expense
-besides ``find_blobs``. It was usually wasted, since C++ processors read
-``camera.last_raw`` (zero-copy) and those needing a maix Image use ``_raw=True``
-(also zero-copy). Only the cv2 fallback and the tuning page need a real ndarray.
-
-The camera now hands out a ``LazyFrame`` proxy. Metadata (``shape``, ``ndim``,
-``size``, ``dtype``) comes from the raw frame's width/height without copying,
-so ``h, w = frame.shape[:2]`` is free. Pixel access (slicing, ``__array__``,
-``copy()``, ``numpy()``) triggers one ``image2cv``, cached per frame. The C++
-maix path thus copies nothing, while fallback paths return results bit-identical
-to the old eager conversion.
-
-Contract: the proxy passes truthiness checks without touching pixels (``.shape``
-is the only pixel-free processor use); no caller uses ``isinstance(frame,
-np.ndarray)``; ``np.asarray(lazy)`` equals ``lazy.numpy()``. OpenCV's Python
-bindings require a real ndarray (``PyArray_Check``) and reject the proxy, so cv2
-consumers such as the tuning page call ``numpy()`` or ``copy()`` first, and the
-camera's ``read()`` returns a real ndarray. Without maix, ``for_raw()`` returns
-the existing numpy/None fallback and never imports maix.
+Metadata (``shape``, ``ndim``, ``dtype``, ``size``) uses raw dimensions at
+zero cost; C++ paths read ``camera.last_raw`` directly without copying.
+OpenCV Python bindings reject non-ndarray proxies, so cv2 callers must invoke
+``.numpy()`` or ``.copy()``.
 """
 from __future__ import annotations
 
@@ -65,14 +49,7 @@ class LazyFrame:
     # ---- Pixel access: trigger one conversion and cache ----
 
     def copy(self) -> np.ndarray:
-        """Return an independent copy, mirroring ndarray.copy().
-
-        Without it the tuning page's LCD freezes: ``threshold_tuner._highlight``
-        starts with ``frame_bgr.copy()``, so the missing method raises
-        AttributeError every frame, is swallowed into logs/app.log (invisible on
-        the console), and prevents ``disp.show()`` from ever running, leaving
-        the LCD on the last frame before the keypress.
-        """
+        """Return an independent ndarray copy (required by cv2 callers such as the tuner)."""
         return self.numpy().copy()
 
     def numpy(self) -> np.ndarray:
