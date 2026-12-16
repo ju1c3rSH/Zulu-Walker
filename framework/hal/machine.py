@@ -3,12 +3,15 @@
 import importlib
 import logging
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import yaml
 
 from framework.hal.camera_hub import CameraHub
 from framework.hal.interface import AIInference, Battery, Display, Uart
+
+if TYPE_CHECKING:
+    from framework.ai.manager import ModelManager
 try:
     from utils.cpu_affinity import configure as configure_cpu_affinity
 except ImportError:
@@ -36,6 +39,31 @@ def _runtime_options(raw: Any) -> dict:
     return {}
 
 
+def _init_model_manager(ai_config: dict) -> tuple["ModelManager", AIInference]:
+    """Build and initialize ``ModelManager`` + ``AIInference`` bridge from ``ai:`` config."""
+    from framework.ai.backends import probe_backend
+    from framework.ai.compat import ModelManagerAIAdapter
+    from framework.ai.config import parse_ai_config
+    from framework.ai.manager import ModelManager
+
+    cfg = parse_ai_config(ai_config)
+    probe_backend(cfg.backend)
+
+    manager = ModelManager(
+        switch_timeout_ms=cfg.switch_timeout_ms,
+        default_backend=cfg.backend,
+    )
+    adapter = ModelManagerAIAdapter(manager, default_backend=cfg.backend)
+    for spec in cfg.models:
+        manager.register(spec)
+        adapter._specs[spec.name] = spec
+
+    manager.preload(budget_ms=cfg.preload_budget_ms)
+    if cfg.active:
+        manager.switch(cfg.active)
+    return manager, adapter
+
+
 class Machine:
     def __init__(
         self,
@@ -48,11 +76,13 @@ class Machine:
         platform: Optional[str] = None,
         battery: Optional[Battery] = None,
         canvas_factory: Optional[object] = None,
+        model_manager: Optional["ModelManager"] = None,
     ) -> None:
         self.camera_hub = camera_hub
         self.display = display
         self.uart = uart
         self.ai = ai
+        self.model_manager = model_manager
         self.platform = platform
         # Platform capability hooks (probed via getattr, never hard imports):
         self.exit_check = exit_check
@@ -179,61 +209,59 @@ class Machine:
         # an engine the platform keeps its own backend (the MaixCAM
         # platforms bind maix.nn directly and read the MUD file).
         ai: Optional[AIInference] = None
+        model_manager: Optional["ModelManager"] = None
         if ai_config is not None:
+            backend_id = str(ai_config.get("backend") or "").strip()
             engine_id = str(ai_config.get("engine") or "").strip()
-            # The accelerator is a deployment property, not an artifact
-            # property: the same .onnx runs on a CPU laptop, a DirectML
-            # desktop and a CUDA host, and only this block differs.
-            runtime_options = _runtime_options(ai_config.get("runtime"))
-            try:
-                if engine_id:
-                    ai = platform_mod.create_ai(
-                        engine=engine_id,
-                        switch_timeout_ms=int(
-                            ai_config.get("switch_timeout_ms", 2000)
-                        ),
-                        frame=ai_config.get("frame"),
-                        runtime_options=runtime_options,
-                    )
-                else:
-                    ai = platform_mod.create_ai()
-                models_cfg = ai_config.get("models", [])
-                for m in models_cfg:
-                    manifest_path = m.get("manifest")
-                    model_runtime = _runtime_options(m.get("runtime"))
-                    if manifest_path:
-                        ai.add(
-                            nick_name=m["nick_name"],
-                            model_path=m["model"],
-                            model_type=m.get("model_type", "auto"),
-                            manifest_path=manifest_path,
-                            runtime_options=model_runtime,
+            if backend_id:
+                model_manager, ai = _init_model_manager(ai_config)
+            else:
+                runtime_options = _runtime_options(ai_config.get("runtime"))
+                try:
+                    if engine_id:
+                        ai = platform_mod.create_ai(
+                            engine=engine_id,
+                            switch_timeout_ms=int(
+                                ai_config.get("switch_timeout_ms", 2000)
+                            ),
+                            frame=ai_config.get("frame"),
+                            runtime_options=runtime_options,
                         )
                     else:
-                        ai.add(
-                            nick_name=m["nick_name"],
-                            model_path=m["model"],
-                            model_type=m.get("model_type", "auto"),
-                        )
-                active = ai_config.get("active")
-                if active:
-                    if active in ai.models:
-                        ai.switch(active)
-                    else:
-                        logger.warning(
-                            "AI active model '%s' not in registered models %s",
-                            active,
-                            ai.models,
-                        )
-            except Exception as e:
-                logger.error("Failed to initialize AI: %s", e)
-                if engine_id:
-                    # An explicitly configured engine that cannot be brought
-                    # up is a startup failure.  A silent downgrade would run
-                    # the system an order of magnitude slower with no visible
-                    # cause, so the failure stays visible.
-                    raise
-                ai = None
+                        ai = platform_mod.create_ai()
+                    models_cfg = ai_config.get("models", [])
+                    for m in models_cfg:
+                        manifest_path = m.get("manifest")
+                        model_runtime = _runtime_options(m.get("runtime"))
+                        if manifest_path:
+                            ai.add(
+                                nick_name=m["nick_name"],
+                                model_path=m["model"],
+                                model_type=m.get("model_type", "auto"),
+                                manifest_path=manifest_path,
+                                runtime_options=model_runtime,
+                            )
+                        else:
+                            ai.add(
+                                nick_name=m["nick_name"],
+                                model_path=m["model"],
+                                model_type=m.get("model_type", "auto"),
+                            )
+                    active = ai_config.get("active")
+                    if active:
+                        if active in ai.models:
+                            ai.switch(active)
+                        else:
+                            logger.warning(
+                                "AI active model '%s' not in registered models %s",
+                                active,
+                                ai.models,
+                            )
+                except Exception as e:
+                    logger.error("Failed to initialize AI: %s", e)
+                    if engine_id:
+                        raise
+                    ai = None
         if bt:
             bt.summary("TOTAL")
 
@@ -247,6 +275,7 @@ class Machine:
             platform=platform,
             battery=battery,
             canvas_factory=canvas_factory,
+            model_manager=model_manager,
         )
 
     def close(self) -> None:
@@ -265,7 +294,12 @@ class Machine:
                 self.uart.disconnect()
             except Exception as e:
                 logger.error("UART disconnect error: %s", e)
-        if self.ai is not None:
+        if self.model_manager is not None:
+            try:
+                self.model_manager.close()
+            except Exception as e:
+                logger.error("ModelManager close error: %s", e)
+        elif self.ai is not None:
             try:
                 self.ai.unload()
             except Exception as e:

@@ -41,6 +41,7 @@ def init(machine: Machine, event_bus=None, wdt_feed=None, **kwargs) -> None:
         camera_hub=machine.camera_hub,
         config_path=config_path,
         ai=machine.ai,
+        model_manager=getattr(machine, "model_manager", None),
         canvas_factory=getattr(machine, "canvas_factory", None),
     )
     if event_bus is not None:

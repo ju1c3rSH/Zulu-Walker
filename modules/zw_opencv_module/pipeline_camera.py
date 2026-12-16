@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -11,6 +11,9 @@ from utils.thread_cpu import thread_cpu
 from .task_manager import TaskManager, Task
 from .processors.base import VisionResult
 from .processors.registry import get_processor
+
+if TYPE_CHECKING:
+    from framework.ai.manager import ModelManager
 
 
 class PipelineCamera:
@@ -27,6 +30,7 @@ class PipelineCamera:
         image_width: int = 640,
         image_height: int = 480,
         ai: Optional[AIInference] = None,
+        model_manager: Optional["ModelManager"] = None,
     ) -> None:
         self.pipeline_id = pipeline_id
         self.camera = camera
@@ -37,6 +41,7 @@ class PipelineCamera:
         self._last_results: Dict[str, VisionResult] = {}
         self._last_input_serial: Optional[int] = None
         self._ai: Optional[AIInference] = ai
+        self._model_manager = model_manager
 
         # Per-frame stage timing for [PERF] vision attribution. Populated by
         # process_frame(); consumers read it after each call.
@@ -81,6 +86,8 @@ class PipelineCamera:
             except ValueError:
                 continue
             processor = processor_cls(task_name)
+            if self._model_manager is not None and hasattr(processor, "set_model_manager"):
+                processor.set_model_manager(self._model_manager)
             if self._ai is not None and hasattr(processor, "set_ai"):
                 processor.set_ai(self._ai)
             task = Task(task_name, processor, task_enabled)

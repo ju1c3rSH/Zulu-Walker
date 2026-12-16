@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Optional, Tuple
 
-__all__ = ["frame_size", "frame_for_display"]
+__all__ = ["frame_size", "frame_for_display", "frame_packet_for"]
 
 
 def frame_size(frame: Any) -> Tuple[int, int]:
@@ -58,3 +58,46 @@ def frame_for_display(camera: Any) -> Optional[Any]:
     if frame is not None:
         return frame
     return getattr(camera, "last_frame", None)
+
+
+def frame_packet_for(camera: Any = None, frame: Any = None):
+    """Build a ``FramePacket`` from a platform camera and/or numpy frame.
+
+    When the camera provides a zero-copy ``last_rgb`` view alongside
+    ``last_raw`` (MaixCAM), the packet avoids any channel-reversal copy.
+    """
+    from framework.ai.types import FramePacket
+
+    if isinstance(frame, FramePacket):
+        return frame
+
+    raw = getattr(camera, "last_raw", None) if camera is not None else None
+    last_rgb = getattr(camera, "last_rgb", None) if camera is not None else None
+    if last_rgb is not None:
+        return FramePacket(
+            data=last_rgb,
+            color="rgb",
+            native=raw,
+            frame_id=int(getattr(camera, "frame_serial", 0) or 0),
+        )
+
+    if frame is not None:
+        import numpy as np
+
+        arr = frame if isinstance(frame, np.ndarray) else np.asarray(frame)
+        return FramePacket(
+            data=arr,
+            color="bgr",
+            native=raw,
+            frame_id=int(getattr(camera, "frame_serial", 0) or 0) if camera is not None else 0,
+        )
+
+    if raw is not None:
+        return FramePacket(
+            data=None,
+            color="rgb",
+            native=raw,
+            frame_id=int(getattr(camera, "frame_serial", 0) or 0),
+        )
+
+    return None

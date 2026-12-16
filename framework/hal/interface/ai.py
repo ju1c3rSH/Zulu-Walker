@@ -39,8 +39,11 @@ E_OUTPUT_LAYOUT_MISMATCH = "E_OUTPUT_LAYOUT_MISMATCH"
 E_INFER_FAILED = "E_INFER_FAILED"
 E_INVALID_INPUT = "E_INVALID_INPUT"
 E_ENGINE_UNAVAILABLE = "E_ENGINE_UNAVAILABLE"
+E_BACKEND_UNAVAILABLE = "E_BACKEND_UNAVAILABLE"
 E_CONTRACT_MISSING = "E_CONTRACT_MISSING"
 E_DIALECT_UNSUPPORTED = "E_DIALECT_UNSUPPORTED"
+E_TASK_UNSUPPORTED = "E_TASK_UNSUPPORTED"
+E_MODEL_CONFLICT = "E_MODEL_CONFLICT"
 E_SWITCH_TIMEOUT = "E_SWITCH_TIMEOUT"
 
 
@@ -97,6 +100,19 @@ class ManifestError(AIError):
 
     def __init__(self, message: str = "", code: str = "") -> None:
         super().__init__(message, code)
+
+
+class TaskUnsupportedError(ModelConfigError):
+    """The active model does not satisfy the requested task protocol."""
+
+    code = E_TASK_UNSUPPORTED
+
+
+class SwitchTimeoutError(AIError):
+    """Switching or unloading timed out waiting for in-flight inference."""
+
+    def __init__(self, message: str = "", code: str = E_SWITCH_TIMEOUT) -> None:
+        super().__init__(message, code or E_SWITCH_TIMEOUT)
 
 
 class DetectKwargs(TypedDict, total=False):
