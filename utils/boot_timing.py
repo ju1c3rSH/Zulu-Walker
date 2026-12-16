@@ -34,18 +34,7 @@ class BootTimer:
         self._rows = []
 
     def mark(self, stage: str, since_start: bool = False) -> float:
-        """Record one stage and return its elapsed milliseconds.
-
-        Args:
-            stage: Label for this stage.
-            since_start: Report since-start instead of since-previous (totals).
-
-        Return:
-            Elapsed milliseconds, or 0.0 when disabled or on clock anomaly.
-
-        Context:
-            Non-monotonic readings clamped to zero; never raises.
-        """
+        """Record one stage and return elapsed milliseconds (since-previous or since-start)."""
         if not self._enabled:
             return 0.0
         now = time.monotonic()

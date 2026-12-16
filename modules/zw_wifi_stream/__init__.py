@@ -6,7 +6,7 @@ from framework.hal import Machine
 
 from .streamer import JpegStreamer
 
-# maix.http exists only in MaixPy firmware (ARCH-05), so limit this module to MaixCam2.
+# maix.http exists only in MaixPy firmware, so limit this module to MaixCam2.
 PLATFORMS = ("maixcam2",)
 
 _streamer: Optional[JpegStreamer] = None

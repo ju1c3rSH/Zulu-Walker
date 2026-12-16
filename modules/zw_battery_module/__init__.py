@@ -1,23 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Sample battery state on the main loop tick, without a worker thread.
-
-The main loop is used because the display thread only runs on the MAIN page;
-sampling there would tie the data source to page state. Timing uses
-``time.monotonic()`` because loop cadence varies with load (measured 89 Hz,
-about 11.2 ms per tick), so a tick counter is not a time unit. A sample takes
-1.02 ms (about 1.30 ms including ``is_charging``), which delays streaming by
-at most 1 ms and drops no frames.
-
-Each published snapshot is logged once: ``poll()`` returns a snapshot or
-``None``, and this module only checks for ``None`` before calling ``log_print``.
-No previous value is retained, no change detection or rate limiting is done,
-and failed reads are never replayed as stale snapshots. ``log_print`` writes
-to the console and ``logs/debug.log`` in one call, so both stay consistent.
-
-A read over 50 ms is treated as a bus fault and doubles the interval, capped
-at 60 s; one good read halves it again so a single spike cannot pin the
-interval at the cap.
-"""
+"""Battery polling module running on the main loop tick (monotonic timer + backoff)."""
 from __future__ import annotations
 
 import time

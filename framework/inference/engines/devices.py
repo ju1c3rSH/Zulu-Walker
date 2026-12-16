@@ -1,29 +1,7 @@
-"""Accelerator vocabulary shared by the engine adapters.
+"""Pure-data accelerator vocabulary and fail-fast validation (no runtime imports).
 
-Two questions are answered here, and both answers are pure data
-transformations so they can be tested without a GPU, a driver or the
-inference library itself:
-
-* which execution providers an artifact asks for, in which shape the
-  onnxruntime session wants them, and what to do when one of them is not
-  active;
-* which Vulkan device an index, a name or ``auto`` resolves to for ncnn.
-
-The module owns the policy, not the mechanism.  It never imports a runtime
-library, so a typo in a manifest is reported the same way on a machine with
-a GPU and on one without.
-
-Three rules are encoded here, and each of them exists because the
-alternative is a silent slowdown:
-
-1. A provider name that is not in the known list is a contract error.  The
-   runtime drops an unknown name without complaining, so a misspelled
-   accelerator would look exactly like a working CPU configuration.
-2. A request that names an accelerator forbids a fallback unless it says
-   otherwise.  Running an order of magnitude slower because the driver was
-   missing is precisely the failure this project refuses to hide.
-3. ``auto`` for the Vulkan device means the library default, not index 0.
-   ncnn ranks its devices, and index 0 is frequently the integrated GPU.
+Unknown provider names and unpermitted fallbacks fail immediately instead of
+silently degrading to CPU; ``auto`` Vulkan resolves via library ranking, not index 0.
 """
 
 from __future__ import annotations

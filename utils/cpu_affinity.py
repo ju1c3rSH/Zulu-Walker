@@ -45,13 +45,7 @@ def _parse_cores(value, default: Set[int]) -> Set[int]:
 
 
 def _validate_cores(cfg: "CpuAffinityConfig") -> Optional[str]:
-    """Return a description of out-of-range core numbers, or None if valid.
-
-    Context:
-        Defaults target MaixCAM2 (AX630C). On boards with fewer cores
-        (e.g. MaixCAM-Pro cv181x), ``sched_setaffinity`` would silently fail
-        and leave binding entirely ineffective; catch it up front.
-    """
+    """Fail up front if configured/default core IDs exceed ``os.cpu_count()``."""
     ncpu = os.cpu_count() or 0
     if ncpu <= 0:
         return None

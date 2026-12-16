@@ -183,8 +183,6 @@ class ModuleManager:
                     if perf is not None:
                         perf["disp"] += time.perf_counter() - _t
 
-                # Platform-provided predicate (ARCH-06): the framework never
-                # imports a concrete platform to learn how "exit" looks.
                 if self._exit_check and self._exit_check():
                     break
 

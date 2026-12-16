@@ -122,16 +122,7 @@ class PipelineCamera:
         return fallback_ms, 0.0
 
     def process_frame(self, fps: float = 0.0) -> Tuple[Optional[np.ndarray], Dict[str, VisionResult]]:
-        """Run all enabled tasks on the newest camera frame.
-
-        Returns:
-            ``(processed_frame, {task_name: result})``; ``(None, {})`` when no
-            new pixels are available.
-
-        Context:
-            Publishes ``stage_ms`` with read/convert/tasks wall+CPU costs.
-            Timing is observation-only and adds no HAL dependency.
-        """
+        """Run all enabled tasks on the newest frame; returns ``(None, {})`` if no new frame."""
         _t0, _c0 = time.perf_counter(), thread_cpu()
         raw_img = self.camera.read_raw()
         _t1, _c1 = time.perf_counter(), thread_cpu()

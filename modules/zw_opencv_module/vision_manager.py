@@ -283,19 +283,7 @@ class VisionManager:
         return self._composer.current() if self._composer is not None else None
 
     def set_render_enabled(self, enabled: Optional[bool]) -> None:
-        """Turn display-frame composition on/off (``display_enabled``).
-
-        Args:
-            enabled: ``False`` stops rebuilding the composed frame entirely;
-                ``None`` keeps the current value (missing config key).
-
-        Context:
-            With the LCD disabled nothing consumes ``get_display_frame()``,
-            so the 10-16ms copy+redraw per rebuild window would be spent for
-            no reader. Turning it off also drops the capture sink, which
-            publishes the composed frame - a headless project that still
-            needs frames should read ``camera.last_raw`` directly instead.
-        """
+        """Enable or disable offscreen HUD rendering (``None`` leaves unchanged)."""
         if enabled is None or self._composer is None:
             return
         self._composer.set_enabled(bool(enabled))
@@ -393,11 +381,7 @@ class VisionManager:
             self._capture_sink(frame)
 
     def drain_results(self):
-        """Newest-wins result delivery: one Slot instead of a bounded deque.
-
-        Intermediate result sets are intentionally dropped - the control path
-        only ever needed the freshest snapshot (SCHED-03).
-        """
+        """Newest-wins result delivery: intermediate frames are intentionally dropped."""
         stamped = self._results_slot.load(self._results_seen_gen)
         if stamped is None:
             return []

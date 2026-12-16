@@ -156,16 +156,7 @@ def _refresh_mute_all() -> None:
 
 
 def set_perf_log(enabled: bool = True, names=None) -> None:
-    """Mute or allow named high-frequency lines.
-
-    Args:
-        enabled: False mutes ``names``; True allows all.
-        names: Substrings to control; None selects the default group.
-
-    Context:
-        Does not touch the observability gate, so it cannot re-enable a
-        switch that observability explicitly turned off.
-    """
+    """Mute or allow named high-frequency lines without altering the observability gate."""
     global _PERF_LOG_NAMES
     if enabled:
         _PERF_LOG_NAMES = set()
@@ -196,14 +187,7 @@ def perf_log_enabled() -> bool:
 
 
 def set_perf_interval(seconds=None) -> None:
-    """Set the [PERF] summary window in seconds.
-
-    Args:
-        seconds: Positive finite number; None/bool/NaN/inf/<=0 keep current.
-
-    Context:
-        Clamps to a 0.5s floor to avoid re-entering log-flood territory.
-    """
+    """Set the [PERF] summary window in seconds (clamped to a >= 0.5 s floor)."""
     global _PERF_INTERVAL_S
     if seconds is None or isinstance(seconds, bool):
         return
@@ -345,15 +329,7 @@ def set_log_forwarder(fn=None) -> None:
 
 
 def log_print(msg: str = "", *args, **kwargs) -> None:
-    """Emit a line through the non-blocking queue.
-
-    Args:
-        msg: Message, with optional printf-style positional args.
-
-    Context:
-        Caller never touches I/O. Muted lines are dropped before enqueue;
-        a full queue only increments a counter.
-    """
+    """Enqueue one log line non-blockingly; muted lines are dropped before enqueue."""
     global _DROP_COUNT
     ts = datetime.now().strftime("[%H:%M:%S] ")
     if args:
