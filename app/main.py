@@ -129,6 +129,9 @@ def _panel_of(machine, cfg: dict):
     disp = cfg.get("display") or {}
     if not isinstance(disp, dict):
         disp = {}
+    interval_ms = disp.get("interval_ms")
+    if interval_ms is None:
+        interval_ms = cfg.get("display_show_interval_ms")
     try:
         panel = factory(
             width=int(disp.get("width", 640)),
@@ -136,7 +139,7 @@ def _panel_of(machine, cfg: dict):
             scale=int(disp.get("scale", 2)),
             title=str(disp.get("title", "Zulu-Walker")),
             headless=bool(disp.get("headless", False)),
-            interval_ms=disp.get("interval_ms"),
+            interval_ms=interval_ms,
             layout_name=str(disp.get("layout", "desktop")),
         )
     except Exception as exc:
@@ -191,6 +194,38 @@ def _hits_of(detections, labels):
             )
         )
     return hits
+
+
+def _default_pipeline_id(cfg: dict) -> str:
+    cameras = (cfg or {}).get("cameras") or []
+    return str(cameras[0].get("camera_id", "main")) if cameras else "main"
+
+
+def _panel_fingerprint(machine, vm, cfg: dict) -> tuple:
+    """Cheap state fingerprint checked before allocating Hit / HudState."""
+    pipeline_id = _default_pipeline_id(cfg)
+    getter = getattr(vm, "get_pipeline", None) if vm is not None else None
+    pipeline = getter(pipeline_id) if callable(getter) else None
+    camera = getattr(pipeline, "camera", None)
+    if camera is None:
+        hub = getattr(machine, "camera_hub", None)
+        camera = hub.get(pipeline_id) if hub is not None else None
+    frame_serial = getattr(camera, "frame_serial", None) if camera is not None else None
+    ai = getattr(machine, "ai", None)
+    link_ok = bool(_attr(ai, "loaded", False))
+    results_gen = getattr(vm, "results_gen", None) if vm is not None else None
+    alert = ""
+    if vm is not None and results_gen is None:
+        results = vm.get_all_results()
+        pid = next(iter(results), pipeline_id)
+        ai_res = (results.get(pid) or {}).get("ai_inference")
+        alert = getattr(ai_res, "error_code", "") or ""
+        results_gen = id(ai_res)
+    elif pipeline is not None:
+        ai_res = pipeline.last_results.get("ai_inference")
+        if ai_res is not None and not getattr(ai_res, "success", False):
+            alert = getattr(ai_res, "error_code", "") or ""
+    return (frame_serial, results_gen, alert, link_ok)
 
 
 def _panel_content(machine, vm, cfg: dict):
@@ -277,18 +312,26 @@ def _build_tick(manager, machine, cfg: dict = None, panel=None):
 
     vm = _vision_manager_of(manager)
     if vm is not None:
-        vm.set_render_enabled(cfg.get("display_enabled", True))
+        # Panel renders its own window on the main loop; skip background HUD redraws.
+        vm.set_render_enabled(bool(cfg.get("display_enabled", True)) and panel is None)
         vm.set_display_cadence_ms(interval_ms)
 
     def tick() -> None:
-        live_vm = vm or _vision_manager_of(manager)
         if panel is not None:
-            frame, hits, state = _panel_content(machine, live_vm, cfg)
-            panel.compose(frame, hits, state)
-            panel.present()
+            needs = getattr(panel, "needs_compose", None)
+            if callable(needs):
+                key = _panel_fingerprint(machine, vm, cfg)
+                if needs(key):
+                    frame, hits, state = _panel_content(machine, vm, cfg)
+                    panel.compose(frame, hits, state, state_key=key)
+                    panel.present()
+            else:
+                frame, hits, state = _panel_content(machine, vm, cfg)
+                panel.compose(frame, hits, state)
+                panel.present()
             panel.pump()
             return
-        composed = live_vm.get_composed() if live_vm else None
+        composed = vm.get_composed() if vm else None
         if composed is not None:
             sinks.push(composed)
         sinks.flush()

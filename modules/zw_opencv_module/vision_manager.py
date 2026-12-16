@@ -53,6 +53,7 @@ class VisionManager:
         self._fps_data: Dict[str, dict] = {}
 
         self._any_fresh = False
+        self._results_gen: int = 0
         self._results_slot: Slot = Slot()
         self._results_seen_gen: int = 0
         # When to copy, when to redraw, which buffer to reuse - that is
@@ -202,7 +203,9 @@ class VisionManager:
 
                 self._update_display_frame()
 
-                if self._event_bus:
+                if any_fresh:
+                    self._results_gen += 1
+                if self._event_bus and (any_fresh or self._results_slot.gen == 0):
                     self._results_slot.publish(all_results)
 
                 for cb in self._result_callbacks:
@@ -422,6 +425,10 @@ class VisionManager:
 
     def get_pipeline(self, pipeline_id: str) -> Optional[PipelineCamera]:
         return self._pipelines.get(pipeline_id)
+
+    @property
+    def results_gen(self) -> int:
+        return self._results_gen
 
     def get_all_results(self) -> Dict[str, Dict]:
         return {

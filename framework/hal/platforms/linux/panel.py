@@ -24,6 +24,7 @@ semantic layer.
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from typing import Any, Optional, Sequence
 
@@ -91,6 +92,10 @@ class DesktopPanel:
         self._exit_requested = False
         self._layout_name = layout_name
         self._pointer = Pointer()
+        self._compose_interval_s = max(0.0, float(interval_ms or 0.0)) / 1000.0
+        self._last_compose_key: Optional[tuple] = None
+        self._last_compose_pressed: str = ""
+        self._last_compose_at: float = 0.0
 
     # ------------------------------------------------------------------ #
     # state
@@ -120,14 +125,30 @@ class DesktopPanel:
     # composition
     # ------------------------------------------------------------------ #
 
+    def needs_compose(self, state_key: tuple, *, now: Optional[float] = None) -> bool:
+        """Gate panel redraws by state fingerprint and interval_ms.
+
+        Button press changes bypass the time interval so UI feedback has zero lag.
+        """
+        if self._last_compose_key is None or self._pressed != self._last_compose_pressed:
+            return True
+        if state_key == self._last_compose_key:
+            return False
+        if self._compose_interval_s > 0.0:
+            t = time.monotonic() if now is None else float(now)
+            if t - self._last_compose_at < self._compose_interval_s:
+                return False
+        return True
+
     def compose(self, frame: Optional[np.ndarray], hits: Sequence[Any],
-                state: Any) -> np.ndarray:
+                state: Any, *, state_key: Optional[tuple] = None) -> np.ndarray:
         """Letterbox the frame into the panel and draw the HUD on top.
 
         Args:
             frame: The camera frame (BGR) or None when there is none yet.
             hits: The detection boxes in FRAME pixels.
             state: The HUD content (a hud.HudState).
+            state_key: Optional fingerprint stored for subsequent ``needs_compose``.
 
         Returns:
             The panel buffer.  It is the same object every call, so the
@@ -146,6 +167,10 @@ class DesktopPanel:
             layout_name=self._layout_name,
         )
         self._pointer.attach(scene)
+        self._last_compose_at = time.monotonic()
+        self._last_compose_pressed = self._pressed
+        if state_key is not None:
+            self._last_compose_key = state_key
         return self._buffer
 
     def _state_in_panel_space(self, state: Any, hits: Sequence[Any],
