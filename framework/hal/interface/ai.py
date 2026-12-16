@@ -17,10 +17,10 @@ Coordinate and unit conventions used by `Detection` and friends:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import TYPE_CHECKING, Callable, Optional, Protocol, TypedDict, Unpack, runtime_checkable
 
-
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 # Detection filter thresholds, in source frame pixels.  They are
 # absolute pixels and must be re-tuned whenever the frame resolution

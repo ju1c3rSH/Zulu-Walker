@@ -1,5 +1,5 @@
 ﻿import logging
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 try:
     from utils.log_util import log_print
@@ -7,15 +7,18 @@ except ImportError:
     import logging
     log_print = logging.getLogger(__name__).info
 
-from .ai import DEFAULT_ENGINE_ID, LinuxAI
-from .camera import LinuxCamera
-from .display import LinuxDisplay
-from .uart import LinuxUart, resolve_serial_port
+if TYPE_CHECKING:
+    from .ai import LinuxAI
+    from .camera import LinuxCamera
+    from .display import LinuxDisplay
+    from .uart import LinuxUart
 
 logger = logging.getLogger(__name__)
 
 
-def create_camera(source, width: int = 640, height: int = 480, **kwargs) -> LinuxCamera | None:
+def create_camera(source, width: int = 640, height: int = 480, **kwargs):
+    from .camera import LinuxCamera
+
     camera_id = kwargs.pop("camera_id", str(source))
     fps = kwargs.pop("fps", 120)
     queue_size = kwargs.pop("camera_stream_queue_size", 2)
@@ -48,7 +51,9 @@ def create_camera(source, width: int = 640, height: int = 480, **kwargs) -> Linu
     return cam
 
 
-def create_display() -> LinuxDisplay:
+def create_display():
+    from .display import LinuxDisplay
+
     return LinuxDisplay()
 
 
@@ -80,20 +85,24 @@ def create_panel(width: int = 640, height: int = 480, scale: int = 2,
     return panel if panel.has_gui else None
 
 
-def create_uart(port: str = "", baudrate: int = 921600) -> LinuxUart:
+def create_uart(port: str = "", baudrate: int = 921600):
     """Open the host serial port, when the machine has one.
 
     A machine without a serial port is not a broken machine: the caller
     treats the UART as absent and the application keeps running.
     """
+    from .uart import LinuxUart, resolve_serial_port
+
     resolved = resolve_serial_port(port)
     if not resolved:
         raise RuntimeError("no host serial port available")
     return LinuxUart(port=resolved, baudrate=baudrate)
 
 
-def create_ai(engine: str = "", **kwargs) -> LinuxAI:
+def create_ai(engine: str = "", **kwargs):
     """Build the desktop AI backend for the configured engine."""
+    from .ai import DEFAULT_ENGINE_ID, LinuxAI
+
     return LinuxAI(engine or DEFAULT_ENGINE_ID, **kwargs)
 
 

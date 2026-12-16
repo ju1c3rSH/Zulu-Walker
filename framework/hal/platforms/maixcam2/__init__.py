@@ -1,14 +1,15 @@
 ﻿from __future__ import annotations
 
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from framework.hal.interface import AIInference
 
-from .ai import MaixCam2AI
-from .battery import MaixCam2Battery
-from .camera import MaixCam2Camera
-from .display import MaixCam2Display
-from .uart import MaixCam2Uart
+if TYPE_CHECKING:
+    from .ai import MaixCam2AI
+    from .battery import MaixCam2Battery
+    from .camera import MaixCam2Camera
+    from .display import MaixCam2Display
+    from .uart import MaixCam2Uart
 
 
 def create_exit_check():
@@ -35,7 +36,9 @@ def create_sys_info():
     return MaixSysInfo()
 
 
-def create_camera(source, width: int = 640, height: int = 480, **kwargs) -> MaixCam2Camera:  # type: ignore[type-arg]
+def create_camera(source, width: int = 640, height: int = 480, **kwargs):
+    from .camera import MaixCam2Camera
+
     camera_id = kwargs.pop("camera_id", str(source))
     fps = kwargs.pop("fps", None)
     buff_num = kwargs.pop("camera_stream_queue_size", 3)
@@ -61,11 +64,15 @@ def create_camera(source, width: int = 640, height: int = 480, **kwargs) -> Maix
     )
 
 
-def create_display() -> MaixCam2Display:
+def create_display():
+    from .display import MaixCam2Display
+
     return MaixCam2Display()
 
 
-def create_uart(port: str, baudrate: int = 921600) -> MaixCam2Uart:
+def create_uart(port: str, baudrate: int = 921600):
+    from .uart import MaixCam2Uart
+
     return MaixCam2Uart(port=port, baudrate=baudrate)
 
 
@@ -91,6 +98,8 @@ def create_ai(
     of it.
     """
     if not engine:
+        from .ai import MaixCam2AI
+
         return MaixCam2AI()
 
     from framework.hal.platforms.frame_spec import frame_spec_from_config
@@ -115,8 +124,10 @@ def create_canvas(frame):
     return MaixCanvas(frame)
 
 
-def create_battery() -> MaixCam2Battery:
+def create_battery():
     """Return the battery capability backed by the sysfs fuel gauge (no AXP2101)."""
+    from .battery import MaixCam2Battery
+
     return MaixCam2Battery()
 
 
@@ -145,6 +156,22 @@ def set_fill_light(on: bool) -> bool:
 def enable_fill_light() -> bool:
     """Backward-compatible helper: force the fill light on."""
     return set_fill_light(True)
+
+
+def __getattr__(name: str):
+    _lazy = {
+        "MaixCam2AI": ".ai",
+        "MaixCam2Battery": ".battery",
+        "MaixCam2Camera": ".camera",
+        "MaixCam2Display": ".display",
+        "MaixCam2Uart": ".uart",
+    }
+    mod_name = _lazy.get(name)
+    if mod_name is not None:
+        import importlib
+        mod = importlib.import_module(mod_name, __name__)
+        return getattr(mod, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
