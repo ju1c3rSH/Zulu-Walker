@@ -9,6 +9,51 @@ from framework.hal.interface import Camera
 logger = logging.getLogger(__name__)
 
 
+class SerialTrackedCamera:
+    """Wrap a camera that lacks ``frame_serial`` to satisfy the Camera contract."""
+
+    def __init__(self, cam: Camera) -> None:
+        self._cam = cam
+        self._frame_serial = 0
+
+    @property
+    def camera_id(self) -> str:
+        return self._cam.camera_id
+
+    @property
+    def last_raw(self):
+        return self._cam.last_raw
+
+    @property
+    def frame_serial(self) -> int:
+        return self._frame_serial
+
+    @property
+    def fps(self) -> float:
+        return self._cam.fps
+
+    def read(self):
+        frame = self._cam.read()
+        if frame is not None:
+            self._frame_serial += 1
+        return frame
+
+    def read_raw(self):
+        frame = self._cam.read_raw()
+        if frame is not None:
+            self._frame_serial += 1
+        return frame
+
+    def release(self) -> None:
+        self._cam.release()
+
+    def set(self, prop_id: int, value) -> bool:
+        return self._cam.set(prop_id, value)
+
+    def __getattr__(self, name: str):
+        return getattr(self._cam, name)
+
+
 class CameraHub:
     _instance: Optional["CameraHub"] = None
     _platform_module = None
@@ -50,6 +95,8 @@ class CameraHub:
         if cam is None:
             logger.warning("Camera '%s' could not be created; not registered", camera_id)
             return None
+        if not hasattr(cam, "frame_serial"):
+            cam = SerialTrackedCamera(cam)
         self._cameras[camera_id] = cam
         return cam
 

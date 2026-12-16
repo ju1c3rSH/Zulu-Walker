@@ -29,6 +29,11 @@ class Camera(Protocol):
         ...
 
     @property
+    def frame_serial(self) -> int:
+        """Monotonic count of fresh captured frames (0 before any frame)."""
+        ...
+
+    @property
     def fps(self) -> float:
         ...
 

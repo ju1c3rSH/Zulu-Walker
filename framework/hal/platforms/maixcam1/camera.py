@@ -95,6 +95,7 @@ class MaixCam1Camera:
         self._cam: Optional[maix.camera.Camera] = None
         self._last_raw: Optional[maix.image.Image] = None
         self._last_frame: Optional[np.ndarray] = None
+        self._frame_serial: int = 0
         # Per-frame timings in ms: read = camera capture, convert = image2cv
         # conversion to BGR numpy. Keeping them separate distinguishes causes
         # that total time hides: on the bench read is ~0 ms (frames always
@@ -395,6 +396,7 @@ class MaixCam1Camera:
         if raw is None:
             return None
         self._last_raw = raw
+        self._frame_serial += 1
         if self.__dict__.get("_lazy_convert", False):
             return self._ingest_lazy(raw)
         _t0 = time.perf_counter()
@@ -515,6 +517,11 @@ class MaixCam1Camera:
     @property
     def raw_camera(self):
         return self._cam
+
+    @property
+    def frame_serial(self) -> int:
+        """Monotonic count of fresh captured frames (0 before any frame)."""
+        return self._frame_serial
 
     # ------------------------------------------------------------------ #
     #  Exposure / gain

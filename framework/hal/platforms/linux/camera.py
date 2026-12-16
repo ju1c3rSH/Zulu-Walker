@@ -49,6 +49,7 @@ class LinuxCamera:
         # (the desktop panel) reads it here; the queue stays the single
         # owner of the frames the pipeline processes.
         self._last_frame: Optional[np.ndarray] = None
+        self._frame_serial: int = 0
 
         self._cap: Optional[cv2.VideoCapture] = None
         self._actual_fps = fps
@@ -260,6 +261,7 @@ class LinuxCamera:
                 # The reference, not a copy: OpenCV hands out a fresh buffer
                 # per read, so nobody mutates this one afterwards.
                 self._last_frame = frame
+                self._frame_serial += 1
                 try:
                     self._frame_queue.put_nowait(frame)
                 except queue.Full:
@@ -343,6 +345,11 @@ class LinuxCamera:
         inference pipeline.
         """
         return self._last_frame
+
+    @property
+    def frame_serial(self) -> int:
+        """Monotonic count of captured frames (0 before any frame)."""
+        return self._frame_serial
 
     def set(self, prop_id: int, value) -> bool:
         if self._cap is None:

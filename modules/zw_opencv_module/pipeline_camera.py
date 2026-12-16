@@ -138,26 +138,21 @@ class PipelineCamera:
         read_ms, conv_ms = self._camera_stage((_t1 - _t0) * 1000.0)
         read_cpu = (_c1 - _c0) * 1000.0
 
-        if raw_img is not None:
-            frame = raw_img
-            self._last_frame = frame
-        else:
-            frame = self._last_frame
-
-        if frame is None:
+        if raw_img is None:
             self.stage_ms = {"read": read_ms, "read_cpu": read_cpu,
                              "convert": conv_ms, "tasks": 0.0, "tasks_cpu": 0.0}
             return None, {}
 
-        # Freshness gate: no new pixels from read_raw (stall / reconnect) leaves
-        # a frozen cached frame. Re-running tasks on it would pass stale
-        # detections off as fresh, so report no new data instead.
+        # Second-line guard against drivers that return the same cached buffer
+        # without advancing frame_serial.
         serial = getattr(self.camera, "frame_serial", None)
-        if serial is not None and serial == self._last_input_serial:
+        if serial is not None and serial == self._last_input_serial and raw_img is self._last_frame:
             self.stage_ms = {"read": read_ms, "read_cpu": read_cpu,
                              "convert": conv_ms, "tasks": 0.0, "tasks_cpu": 0.0}
             return None, {}
         self._last_input_serial = serial
+        self._last_frame = raw_img
+        frame = raw_img
 
         env_context = {
             "fps": fps,

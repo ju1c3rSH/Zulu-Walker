@@ -47,6 +47,10 @@ class MockCamera:
         """No native frame buffer here (maix Image is maix-only)."""
         return None
 
+    @property
+    def frame_serial(self) -> int:
+        return self._frame_index
+
     def set(self, prop_id: int, value) -> bool:
         return True
 
