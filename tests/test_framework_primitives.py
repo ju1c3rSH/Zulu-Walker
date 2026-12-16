@@ -8,6 +8,7 @@ import threading
 import unittest
 
 from framework.cmd_queue import Cmd, CmdQueue
+from framework.event_bus import EventBus
 from framework.slot import Slot
 
 
@@ -113,6 +114,73 @@ class TestCmdQueue(unittest.TestCase):
         out = q.drain()
         self.assertEqual(len(out), 100)
         self.assertEqual([c.payload["i"] for c in out], list(range(100)))
+
+
+class TestEventBus(unittest.TestCase):
+    def test_sync_dispatch_releases_lock_so_other_threads_not_blocked(self):
+        bus = EventBus()
+        entered = threading.Event()
+        release = threading.Event()
+        other_done = threading.Event()
+
+        class _SlowEv:
+            pass
+
+        class _FastEv:
+            pass
+
+        def slow_cb(_ev):
+            entered.set()
+            release.wait(timeout=2.0)
+
+        bus.subscribe(_SlowEv, slow_cb)
+        bus.subscribe(_FastEv, lambda _ev: other_done.set())
+
+        t = threading.Thread(target=bus.publish, args=(_SlowEv(),))
+        t.start()
+        self.assertTrue(entered.wait(timeout=1.0))
+
+        # Before slow_cb exits, another thread must still publish without blocking.
+        bus.publish(_FastEv())
+        self.assertTrue(other_done.is_set())
+
+        release.set()
+        t.join(timeout=1.0)
+        bus.close()
+
+    def test_async_subscriber_runs_off_publisher_thread_and_bounds_queue(self):
+        bus = EventBus(async_queue_size=2)
+        gate = threading.Event()
+        seen = []
+        seen_threads = []
+
+        class _Ev:
+            def __init__(self, idx):
+                self.idx = idx
+
+        def async_cb(ev):
+            gate.wait(timeout=2.0)
+            seen.append(ev.idx)
+            seen_threads.append(threading.get_ident())
+
+        bus.subscribe(_Ev, async_cb, async_=True)
+        # No worker thread until the first async event is published.
+        self.assertIsNone(bus._async_thread)
+
+        pub_tid = threading.get_ident()
+        bus.publish(_Ev(1))
+        bus.publish(_Ev(2))
+        bus.publish(_Ev(3))
+        bus.publish(_Ev(4))
+        gate.set()
+        self.assertTrue(bus.wait_idle(timeout=2.0))
+
+        self.assertTrue(all(tid != pub_tid for tid in seen_threads))
+        # Bounded queue dropped oldest while gate was held.
+        self.assertGreaterEqual(bus.async_dropped, 1)
+        self.assertIn(4, seen)
+        self.assertTrue(bus.unsubscribe(_Ev, async_cb))
+        bus.close()
 
 
 if __name__ == "__main__":
