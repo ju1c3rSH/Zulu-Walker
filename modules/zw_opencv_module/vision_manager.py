@@ -6,7 +6,7 @@ import os
 import time
 import traceback
 from threading import Thread
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +16,9 @@ import yaml
 
 from framework.hal.camera_hub import CameraHub
 from framework.hal.interface import AIInference, frame_for_display, frame_size
+
+if TYPE_CHECKING:
+    from framework.ai.manager import ModelManager
 from framework.slot import Slot
 from framework.ui.composer import HudComposer
 from framework.ui.view_state import ViewState
@@ -32,6 +35,7 @@ _module_dir = os.path.dirname(__file__)
 class VisionManager:
     def __init__(self, camera_hub: CameraHub, config_path: str = None,
                  ai: Optional[AIInference] = None,
+                 model_manager: Optional["ModelManager"] = None,
                  canvas_factory: Optional[Callable[[Any], Any]] = None,
                  layout_name: str = "device") -> None:
         self._hub = camera_hub
@@ -40,6 +44,7 @@ class VisionManager:
         )
         self._pipelines: Dict[str, PipelineCamera] = {}
         self._ai = ai
+        self._model_manager = model_manager
         self._running = False
         self._process_thread: Optional[Thread] = None
         self._result_callbacks: List[Callable[[Dict], None]] = []
@@ -160,6 +165,7 @@ class VisionManager:
                 image_width=pipe_cfg.get("width", 640),
                 image_height=pipe_cfg.get("height", 480),
                 ai=self._ai,
+                model_manager=self._model_manager,
             )
             self._pipelines[pipeline_id] = pipe
 
@@ -301,20 +307,32 @@ class VisionManager:
         """Compose one frame per pipeline; the composer decides whether to."""
         if self._composer is None:
             return
-        ai_ok = self._ai is not None and self._ai.loaded
+        if self._model_manager is not None:
+            meta = self._model_manager.active_meta
+            ai_ok = meta is not None
+            labels = tuple(meta.labels) if meta is not None else ()
+        else:
+            ai_ok = self._ai is not None and self._ai.loaded
+            labels = tuple(getattr(self._ai, "labels", ()) or ())
         for pid, pipe in list(self._pipelines.items()):
             source = frame_for_display(pipe.camera)
             if source is None:
                 continue
             composed = self._composer.compose(
                 source,
-                self._view_state(pid, pipe, ai_ok),
+                self._view_state(pid, pipe, ai_ok, labels),
                 getattr(pipe.camera, "frame_serial", None),
             )
             if composed is not None:
                 self._maybe_push_capture(composed.frame)
 
-    def _view_state(self, pid: str, pipe: PipelineCamera, ai_ok: bool) -> ViewState:
+    def _view_state(
+        self,
+        pid: str,
+        pipe: PipelineCamera,
+        ai_ok: bool,
+        labels: Tuple[str, ...] = (),
+    ) -> ViewState:
         """Everything a layout needs from this pipeline, and nothing else."""
         result = pipe.last_results.get("ai_inference")
         detections: Tuple[Any, ...] = ()
@@ -331,7 +349,7 @@ class VisionManager:
             pipeline_id=pid,
             fps=self.get_pipeline_fps(pid),
             detections=detections,
-            labels=tuple(getattr(self._ai, "labels", ()) or ()),
+            labels=labels if labels else tuple(getattr(self._ai, "labels", ()) or ()),
             ai_ok=ai_ok,
             error_code=error_code,
             reconnecting=bool(getattr(pipe.camera, "is_reconnecting", False)),

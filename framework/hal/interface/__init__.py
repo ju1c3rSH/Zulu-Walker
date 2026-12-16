@@ -8,28 +8,33 @@
     ContractError,
     DetectKwargs,
     Detection,
+    E_BACKEND_UNAVAILABLE,
     E_CONTRACT_MISSING,
     E_DIALECT_UNSUPPORTED,
     E_ENGINE_UNAVAILABLE,
     E_INVALID_INPUT,
     E_INFER_FAILED,
+    E_MODEL_CONFLICT,
     E_MODEL_LOAD_FAILED,
     E_MODEL_NOT_LOADED,
     E_MODEL_TYPE_UNSUPPORTED,
     E_OUTPUT_LAYOUT_MISMATCH,
     E_SWITCH_TIMEOUT,
+    E_TASK_UNSUPPORTED,
     Keypoint,
     ManifestError,
     MaskStats,
     ModelConfigError,
     ModelLoadError,
     SegmentResult,
+    SwitchTimeoutError,
+    TaskUnsupportedError,
     filter_detections,
 )
 from .battery import Battery, BatteryReading, NullBattery
 from .camera import Camera
 from .display import Display
-from .frame import frame_for_display, frame_size
+from .frame import frame_for_display, frame_packet_for, frame_size
 from .sink import FrameSink, InputSource, SinkGroup
 from .uart import Uart
 from .watchdog import Watchdog
@@ -48,16 +53,19 @@ __all__ = [
     "DetectKwargs",
     "Detection",
     "Display",
+    "E_BACKEND_UNAVAILABLE",
     "E_CONTRACT_MISSING",
     "E_DIALECT_UNSUPPORTED",
     "E_ENGINE_UNAVAILABLE",
     "E_INVALID_INPUT",
     "E_INFER_FAILED",
+    "E_MODEL_CONFLICT",
     "E_MODEL_LOAD_FAILED",
     "E_MODEL_NOT_LOADED",
     "E_MODEL_TYPE_UNSUPPORTED",
     "E_OUTPUT_LAYOUT_MISMATCH",
     "E_SWITCH_TIMEOUT",
+    "E_TASK_UNSUPPORTED",
     "FrameSink",
     "InputSource",
     "Keypoint",
@@ -68,9 +76,12 @@ __all__ = [
     "NullBattery",
     "SegmentResult",
     "SinkGroup",
+    "SwitchTimeoutError",
+    "TaskUnsupportedError",
     "Uart",
     "Watchdog",
     "filter_detections",
     "frame_for_display",
+    "frame_packet_for",
     "frame_size",
 ]

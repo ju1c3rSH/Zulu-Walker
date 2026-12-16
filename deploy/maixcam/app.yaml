@@ -97,6 +97,15 @@ files:
   - framework\hal\platforms\mock\camera.py
   - framework\hal\platforms\mock\display.py
   - framework\hal\platforms\mock\uart.py
+  - framework\ai\__init__.py
+  - framework\ai\compat.py
+  - framework\ai\config.py
+  - framework\ai\manager.py
+  - framework\ai\tasks.py
+  - framework\ai\types.py
+  - framework\ai\backends\__init__.py
+  - framework\ai\backends\maix_nn.py
+  - framework\ai\backends\tensor.py
   - framework\inference\__init__.py
   - framework\inference\contract.py
   - framework\inference\facade.py
