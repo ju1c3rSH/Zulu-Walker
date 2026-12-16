@@ -51,6 +51,11 @@ class VisionManager:
         self._event_bus = None
 
         self._fps_data: Dict[str, dict] = {}
+        self._step_count = 0
+        self._aec_counter = 0
+        self._aec_enabled = False
+        self._aec_cam_id = ""
+        self._aec_cfg = None
 
         self._any_fresh = False
         self._results_gen: int = 0
@@ -122,7 +127,7 @@ class VisionManager:
         if self._composer is not None:
             self._composer.set_canvas_factory(factory)
 
-    def start(self) -> None:
+    def start(self, *, spawn_thread: bool = True) -> None:
         if self._running:
             return
 
@@ -183,14 +188,45 @@ class VisionManager:
                 break
 
         self._running = True
-        self._process_thread = Thread(target=self._process_loop, daemon=True)
-        self._process_thread.start()
+        if spawn_thread:
+            self._process_thread = Thread(target=self._process_loop, daemon=True)
+            self._process_thread.start()
+
+    def step_once(self) -> bool:
+        """Run one vision pipeline step; returns True when any pipeline got a fresh frame."""
+        profiler.start("total")
+        _, all_results, any_fresh = self.process_all()
+
+        self._update_display_frame()
+
+        if any_fresh:
+            self._results_gen += 1
+        if self._event_bus and (any_fresh or self._results_slot.gen == 0):
+            self._results_slot.publish(all_results)
+
+        for cb in self._result_callbacks:
+            try:
+                cb(all_results)
+            except Exception:
+                pass
+
+        if self._aec_enabled:
+            self._aec_counter += 1
+            interval = self._aec_cfg.get("adjust_interval_frames", 30)
+            if self._aec_counter >= interval:
+                self._aec_counter = 0
+                self._adjust_exposure()
+
+        profiler.stop("total")
+        self._step_count += 1
+        if self._step_count % 120 == 0:
+            gc.collect(0)
+        return any_fresh
 
     def _process_loop(self) -> None:
         from utils.cpu_affinity import bind_current_thread
         bind_current_thread("vision_processing")
 
-        _frame_count = 0
         while self._running:
             try:
                 self._wdt_feed()
@@ -198,39 +234,12 @@ class VisionManager:
                 if self._wdt_count % 100 == 0:
                     log_print(f"[WDT] viz feed #{self._wdt_count}")
 
-                profiler.start("total")
-                _, all_results, any_fresh = self.process_all()
-
-                self._update_display_frame()
-
-                if any_fresh:
-                    self._results_gen += 1
-                if self._event_bus and (any_fresh or self._results_slot.gen == 0):
-                    self._results_slot.publish(all_results)
-
-                for cb in self._result_callbacks:
-                    try:
-                        cb(all_results)
-                    except Exception as e:
-                        pass
-
-                if self._aec_enabled:
-                    self._aec_counter += 1
-                    interval = self._aec_cfg.get("adjust_interval_frames", 30)
-                    if self._aec_counter >= interval:
-                        self._aec_counter = 0
-                        self._adjust_exposure()
-
-                profiler.stop("total")
+                any_fresh = self.step_once()
                 time.sleep(0)
                 if any_fresh:
                     profiler.end_frame()
                 else:
                     time.sleep(0.001)
-
-                _frame_count += 1
-                if _frame_count % 120 == 0:
-                    gc.collect(0)
             except Exception:
                 traceback.print_exc()
                 time.sleep(1.0)
@@ -415,6 +424,16 @@ class VisionManager:
         if pipe:
             return pipe.disable_task(task_name)
         return False
+
+    def set_task_enabled(self, pipeline_id: str, task_name: str, enabled: bool) -> bool:
+        return self.enable_task(pipeline_id, task_name) if enabled else self.disable_task(pipeline_id, task_name)
+
+    def is_alive(self) -> bool:
+        return self._running and (self._process_thread is None or self._process_thread.is_alive())
+
+    def get_results(self, pipeline_id: str = "main") -> Dict[str, Any]:
+        pipe = self._pipelines.get(pipeline_id)
+        return dict(pipe.last_results) if pipe is not None else {}
 
     def set_processor_target(self, pipeline_id: str, task_name: str, color) -> None:
         pipe = self._pipelines.get(pipeline_id)

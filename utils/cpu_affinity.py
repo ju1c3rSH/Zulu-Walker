@@ -99,6 +99,18 @@ def get_config() -> Optional[CpuAffinityConfig]:
     return _global_config
 
 
+def bind_cores(cores, label: str = "process") -> None:
+    """Bind current thread/process to explicit OS CPU core IDs (no-op if unsupported)."""
+    if not cores:
+        return
+    target = {int(c) for c in cores}
+    try:
+        os.sched_setaffinity(0, target)
+        logger.debug("Bound '%s' to cores %s", label, sorted(target))
+    except (AttributeError, OSError, PermissionError) as e:
+        logger.debug("CPU affinity skipped for '%s' (%s): %s", label, sorted(target), e)
+
+
 def bind_current_thread(role: str) -> None:
     config = _global_config
     if config is None or not config.enabled:

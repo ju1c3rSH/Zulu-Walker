@@ -8,6 +8,7 @@
 # docs/architecture/maixcam1_platform.md.
 
 platform: maixcam1
+runtime_mode: "thread"            # CAM1 (128 MB RAM) stays single-process thread mode
 
 display_enabled: true
 # The CAM1 panel is 552x368 and slower than CAM2; 100 ms gives 10 Hz for both

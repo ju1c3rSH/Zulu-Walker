@@ -37,6 +37,7 @@ from .display import Display
 from .frame import frame_for_display, frame_packet_for, frame_size
 from .sink import FrameSink, InputSource, SinkGroup
 from .uart import Uart
+from .vision import VisionPort
 from .watchdog import Watchdog
 
 __all__ = [
@@ -79,6 +80,7 @@ __all__ = [
     "SwitchTimeoutError",
     "TaskUnsupportedError",
     "Uart",
+    "VisionPort",
     "Watchdog",
     "filter_detections",
     "frame_for_display",

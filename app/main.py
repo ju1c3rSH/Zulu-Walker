@@ -201,7 +201,7 @@ def _panel_fingerprint(machine, vm, cfg: dict) -> tuple:
         hub = getattr(machine, "camera_hub", None)
         camera = hub.get(pipeline_id) if hub is not None else None
     frame_serial = getattr(camera, "frame_serial", None) if camera is not None else None
-    ai = getattr(machine, "ai", None)
+    ai = getattr(machine, "ai", None) or vm
     link_ok = bool(getattr(ai, "loaded", False)) if ai is not None else False
     results_gen = getattr(vm, "results_gen", None) if vm is not None else None
     alert = ""
@@ -238,7 +238,7 @@ def _panel_content(machine, vm, cfg: dict):
         else:
             error_code = getattr(ai_result, "error_code", "") or ""
 
-    ai = getattr(machine, "ai", None)
+    ai = getattr(machine, "ai", None) or vm
     labels = (getattr(ai, "labels", None) or []) if ai is not None else []
     engine = str(getattr(ai, "engine_id", "") or "ai") if ai is not None else "ai"
     model = str(getattr(ai, "active_model", "") or "") if ai is not None else ""
@@ -257,11 +257,13 @@ def _panel_content(machine, vm, cfg: dict):
     return _camera_frame(machine, vm, pipeline_id), state.hits, state
 
 
-def _exit_check(machine, panel):
-    """Stop the main loop when the platform or the panel says so."""
+def _exit_check(machine, panel, stop_flag=None):
+    """Stop the main loop when the platform, panel, or termination signal says so."""
     platform_check = getattr(machine, "exit_check", None)
 
     def check() -> bool:
+        if stop_flag is not None and stop_flag[0]:
+            return True
         if panel is not None and panel.exit_requested:
             return True
         if callable(platform_check):
@@ -331,9 +333,11 @@ def _build_tick(manager, machine, cfg: dict = None, panel=None):
 
 def main() -> None:
     import os
+    import signal
 
     import yaml
 
+    from framework.hal.machine import Machine, parse_process_config, resolve_runtime_mode
     from utils.debug_console import DebugConsole
     from utils.log_util import start_log_writer, stop_log_writer
 
@@ -346,25 +350,64 @@ def main() -> None:
             cfg = yaml.safe_load(f) or {}
     except Exception:
         cfg = {}
+
+    runtime_mode = resolve_runtime_mode(cfg)
+    proc_cfg = parse_process_config(cfg)
+
     DebugConsole.set_global_enabled(cfg.get("debug_console_enabled", True))
     start_log_writer()
     _apply_observability(cfg)
 
-    wdt_feed = _make_wdt_feed(cfg.get("platform", "maixcam2"))  # rule 1: watchdog first
+    raw_wdt_feed = _make_wdt_feed(cfg.get("platform", "maixcam2"))  # rule 1: watchdog first
+    wdt_target = [raw_wdt_feed]
+
+    def wdt_feed() -> None:
+        wdt_target[0]()
+
+    wdt_feed.disable = getattr(raw_wdt_feed, "disable", lambda: None)  # type: ignore[attr-defined]
     wdt_feed()
 
-    from framework.hal import Machine
+    role = "control" if runtime_mode == "process" else "all"
+    if runtime_mode == "process":
+        from framework.ipc import ProcessVisionProxy, cleanup_stale_shm
+        from utils.cpu_affinity import bind_cores
 
-    machine = Machine.create(config_path)
+        cleanup_stale_shm()
+        machine = Machine.create(config_path, role=role)
+        bind_cores(proc_cfg.control_affinity, "control_process")
+    else:
+        machine = Machine.create(config_path, role=role)
     wdt_feed()  # AI model load can take seconds
 
     # The desktop panel is a platform capability: the device has none and
     # keeps its LCD path, the desktop opens a window with the same HUD.
     panel = _panel_of(machine, cfg)
 
-    # TODO(project): platform bring-up that needs `machine` goes here
-    # (cameras for calibration, WiFi AP, beacon, ...), feeding wdt_feed()
-    # after each step.
+    vision_proxy = None
+    if runtime_mode == "process":
+        vision_proxy = ProcessVisionProxy(
+            config_path=config_path,
+            cfg=cfg,
+            process_cfg=proc_cfg,
+            enable_frame_shm=(panel is not None),
+            wdt_feed=raw_wdt_feed,
+        )
+
+    stop_flag = [False]
+    prev_sigterm = None
+    prev_sigint = None
+
+    def _on_signal(_signum, _frame) -> None:
+        stop_flag[0] = True
+
+    try:
+        prev_sigterm = signal.signal(signal.SIGTERM, _on_signal)
+    except (ValueError, OSError, AttributeError):
+        pass
+    try:
+        prev_sigint = signal.signal(signal.SIGINT, _on_signal)
+    except (ValueError, OSError, AttributeError):
+        pass
 
     from framework.event_bus import EventBus
     from framework.module_manager import ModuleManager
@@ -380,18 +423,38 @@ def main() -> None:
         machine,
         event_bus=bus,
         wdt_feed=wdt_feed,
-        exit_check=_exit_check(machine, panel),
+        exit_check=_exit_check(machine, panel, stop_flag),
         config=cfg,
+        vision_proxy=vision_proxy,
     )
     # TODO(project): add modules per need ("zw_uart_module", "zw_wifi_stream").
-    manager.register_many(["zw_opencv_module", "zw_battery_module"])
-
     try:
+        manager.register_many(["zw_opencv_module", "zw_battery_module"])
+
+        if vision_proxy is not None:
+            def _gated_wdt_feed() -> None:
+                if vision_proxy.is_healthy():
+                    raw_wdt_feed()
+
+            wdt_target[0] = _gated_wdt_feed
+
         manager.run_main_loop(
             coordinator=coordinator,
             display_callback=_build_tick(manager, machine, cfg, panel),
         )
     finally:
+        if prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except (ValueError, OSError):
+                pass
+        if prev_sigint is not None:
+            try:
+                signal.signal(signal.SIGINT, prev_sigint)
+            except (ValueError, OSError):
+                pass
+        if vision_proxy is not None:
+            vision_proxy.stop()
         if panel is not None:
             panel.close()
         stop_log_writer()

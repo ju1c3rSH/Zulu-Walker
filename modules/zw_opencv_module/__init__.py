@@ -1,35 +1,39 @@
 from __future__ import annotations
 
 import os
-from typing import Optional
-
-import cv2
-
+from typing import Any, Optional
 
 from framework.hal import Machine
 
-from .vision_manager import VisionManager, _LegacyCameraManagerShim
-
 _module_dir = os.path.dirname(__file__)
-_vision_manager: Optional[VisionManager] = None
-_legacy_shim: Optional[_LegacyCameraManagerShim] = None
+_vision_manager: Optional[Any] = None
+_legacy_shim: Optional[Any] = None
 _running: bool = False
 
 
-def init(machine: Machine, event_bus=None, wdt_feed=None, **kwargs) -> None:
+def configure_opencv_threads() -> None:
+    import cv2
     from utils.cpu_affinity import get_config as get_cpu_affinity_config
+
     _cpu_cfg = get_cpu_affinity_config()
-    if _cpu_cfg and _cpu_cfg.opencv_threads > 0:
-        try:
-            cv2.setNumThreads(_cpu_cfg.opencv_threads)
-        except Exception:
-            pass
-    else:
-        try:
-            cv2.setNumThreads(1)
-        except Exception:
-            pass
+    threads = _cpu_cfg.opencv_threads if (_cpu_cfg and _cpu_cfg.opencv_threads > 0) else 1
+    try:
+        cv2.setNumThreads(threads)
+    except Exception:
+        pass
+
+
+def init(machine: Machine, event_bus=None, wdt_feed=None, vision_proxy=None, **kwargs) -> None:
     global _vision_manager, _legacy_shim
+    if vision_proxy is not None:
+        # Process mode: Control keeps the IPC proxy instead of importing cv2/VisionManager.
+        _vision_manager = vision_proxy
+        _legacy_shim = None
+        return
+
+    from .vision_manager import VisionManager, _LegacyCameraManagerShim
+
+    configure_opencv_threads()
 
     config_path = os.path.join(_module_dir, "config", "vision_config.yaml")
     _vision_manager = VisionManager(
@@ -55,7 +59,9 @@ def start() -> None:
 
 
 def loop() -> None:
-    pass
+    poll = getattr(_vision_manager, "poll_events", None)
+    if callable(poll):
+        poll()
 
 
 def stop() -> None:
@@ -67,16 +73,16 @@ def stop() -> None:
         _vision_manager = None
 
 
-def get_vision_manager() -> Optional[VisionManager]:
+def get_vision_manager() -> Optional[Any]:
     return _vision_manager
 
 
-def get_camera_manager() -> _LegacyCameraManagerShim:
+def get_camera_manager():
     return _legacy_shim
 
 
 def set_event_bus(bus) -> None:
-    if _vision_manager is not None:
+    if _vision_manager is not None and hasattr(_vision_manager, "set_event_bus"):
         _vision_manager.set_event_bus(bus)
 
 

@@ -1,4 +1,10 @@
 platform: maixcam2
+runtime_mode: "auto"                 # "thread" | "process" | "auto" (maixcam1 -> thread, maixcam2/linux -> process)
+process:
+  heartbeat_timeout_s: 3.0
+  startup_timeout_s: 15.0
+  control_affinity: [0]
+  vision_affinity: [1]
 
 debug_console_enabled: false
 display_enabled: true

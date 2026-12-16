@@ -16,6 +16,7 @@ _LOG_QUEUE: queue.Queue = queue.Queue(maxsize=2048)
 _WRITER_THREAD: Optional[threading.Thread] = None
 _SENTINEL: object = object()
 _DROP_COUNT: int = 0  # cumulative drops when the queue is full; GIL-protected, no extra lock
+_LOG_FORWARDER = None
 
 _CONSOLE_MODULE = "utils.debug_console"
 
@@ -337,6 +338,12 @@ def debug_console_active() -> bool:
     return bool(getattr(getattr(mod, "DebugConsole", None), "_global_enabled", False))
 
 
+def set_log_forwarder(fn=None) -> None:
+    """Redirect ``log_print`` lines to ``fn(msg)`` (used by child processes)."""
+    global _LOG_FORWARDER
+    _LOG_FORWARDER = fn
+
+
 def log_print(msg: str = "", *args, **kwargs) -> None:
     """Emit a line through the non-blocking queue.
 
@@ -355,6 +362,12 @@ def log_print(msg: str = "", *args, **kwargs) -> None:
     else:
         msg = str(msg)
     if _is_perf_log(msg):
+        return
+    if _LOG_FORWARDER is not None:
+        try:
+            _LOG_FORWARDER(msg)
+        except Exception:
+            pass
         return
     line = f"{ts}{msg}\n"
     try:

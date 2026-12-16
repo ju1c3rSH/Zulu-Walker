@@ -7,10 +7,12 @@ from .vision_channel import (
     ShmResultSlot,
     cleanup_stale_shm,
 )
+from .vision_process import ProcessVisionProxy
 
 __all__ = [
     "DEFAULT_SHM_PREFIX",
     "MAX_DETS",
+    "ProcessVisionProxy",
     "RESULT_SHM_BYTES",
     "ShmFrameSlot",
     "ShmResultSnapshot",
