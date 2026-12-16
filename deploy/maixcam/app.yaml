@@ -81,6 +81,8 @@ files:
   - framework\hal\interface\uart.py
   - framework\hal\interface\watchdog.py
   - framework\hal\interface\sysinfo.py
+  - framework\ipc\__init__.py
+  - framework\ipc\vision_channel.py
   - framework\hal\platforms\frame_spec.py
   - framework\hal\platforms\maix_canvas.py
   - framework\hal\platforms\maixcam2\__init__.py
