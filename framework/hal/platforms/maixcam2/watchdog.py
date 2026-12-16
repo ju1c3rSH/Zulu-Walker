@@ -20,12 +20,4 @@ class MaixWatchdog:
         self._wdt.feed()
 
     def disable(self) -> None:
-        # Firmware revisions expose different shutdown verbs; probe them.
-        for name in ("disable", "stop", "close"):
-            fn = getattr(self._wdt, name, None)
-            if callable(fn):
-                try:
-                    fn()
-                    return
-                except Exception:
-                    continue
+        self._wdt.stop()

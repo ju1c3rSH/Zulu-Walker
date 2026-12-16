@@ -36,26 +36,12 @@ class MaixCam1Display:
 
     @staticmethod
     def _open():
-        attempts = 0
-        attempts += 1
         try:
-            with boot_stage("disp.open:L1(open=True)"):
+            with boot_stage("disp.open"):
                 return maix.display.Display(open=True)
-        except TypeError:
-            pass
         except Exception as e:
-            logger.warning("Display(open=True) failed: %s", e)
-        attempts += 1
-        try:
-            with boot_stage("disp.open:L2(())"):
-                return maix.display.Display()
-        except Exception as e:
-            logger.error("Display() failed: %s", e)
+            logger.error("Display(open=True) failed: %s", e)
             return None
-        finally:
-            if attempts > 1:
-                from utils.log_util import log_print
-                log_print(f"[CAM1] display.attempts={attempts}  <-- 降级重试")
 
     def show(self, frame) -> bool:
         """Display one frame.

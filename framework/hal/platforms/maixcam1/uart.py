@@ -122,19 +122,8 @@ class MaixCam1Uart:
                 logger.warning("UART %s 未能确认引脚复用，链路可能不通", port)
         try:
             with boot_stage("uart.open"):
-                self._uart = _maix_uart.UART(port, baudrate)
+                self._uart = _maix_uart.UART(port=port, baudrate=baudrate)
             self._connected = True
-        except TypeError:
-            # Older firmware may accept only keywords.
-            try:
-                with boot_stage("uart.open(kw)"):
-                    self._uart = _maix_uart.UART(port=port, baudrate=baudrate)
-                self._connected = True
-            except Exception as e:
-                logger.warning("UART init failed (port=%s, baud=%d): %s",
-                               port, baudrate, e)
-                self._uart = None
-                self._connected = False
         except Exception as e:
             logger.warning("UART init failed (port=%s, baud=%d): %s",
                            port, baudrate, e)
