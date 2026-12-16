@@ -15,11 +15,6 @@ _vision_manager: Optional[VisionManager] = None
 _legacy_shim: Optional[_LegacyCameraManagerShim] = None
 _running: bool = False
 
-try:
-    pass
-except Exception:
-    pass
-
 
 def init(machine: Machine, event_bus=None, wdt_feed=None, **kwargs) -> None:
     from utils.cpu_affinity import get_config as get_cpu_affinity_config

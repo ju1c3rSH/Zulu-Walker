@@ -332,5 +332,5 @@ class FFmpegPusher:
                     loop.create_task(self.close())
                 else:
                     asyncio.run(self.close())
-            except:
-                pass
+            except Exception as e:
+                log_print(f"Error in __del__ cleanup: {e}")

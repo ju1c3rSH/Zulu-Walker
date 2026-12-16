@@ -52,10 +52,7 @@ def _validate_cores(cfg: "CpuAffinityConfig") -> Optional[str]:
         (e.g. MaixCAM-Pro cv181x), ``sched_setaffinity`` would silently fail
         and leave binding entirely ineffective; catch it up front.
     """
-    try:
-        ncpu = os.cpu_count() or 0
-    except Exception:
-        return None
+    ncpu = os.cpu_count() or 0
     if ncpu <= 0:
         return None
     roles = (

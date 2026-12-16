@@ -46,10 +46,26 @@ _PERF_DEFAULT_SET = frozenset(_DEFAULT_PERF_NAMES)
 DEFAULT_PERF_INTERVAL_S = 10.0
 _PERF_INTERVAL_S = DEFAULT_PERF_INTERVAL_S
 
+_FILE_ERR_REPORTED = False
+
 try:
     os.makedirs(os.path.dirname(_LOG_FILE), exist_ok=True)
-except Exception:
-    pass
+except OSError as e:
+    _FILE_ERR_REPORTED = True
+    if sys.__stderr__ is not None:
+        sys.__stderr__.write(f"[log_util] failed to create log dir: {e}\n")
+
+
+def _write_log_line(text: str) -> None:
+    global _FILE_ERR_REPORTED
+    try:
+        with open(_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+    except OSError as e:
+        if not _FILE_ERR_REPORTED and sys.__stderr__ is not None:
+            _FILE_ERR_REPORTED = True
+            sys.__stderr__.write(f"[log_util] log file write failed: {e}\n")
 
 
 def _writer_loop() -> None:
@@ -62,12 +78,7 @@ def _writer_loop() -> None:
 
         line, msg = item
 
-        try:
-            with open(_LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(line)
-                f.flush()
-        except Exception:
-            pass
+        _write_log_line(line)
 
         try:
             mod = sys.modules.get(_CONSOLE_MODULE)
@@ -85,8 +96,9 @@ def _writer_loop() -> None:
                     if not dc._running:
                         sys.__stdout__.write(line)
                         sys.__stdout__.flush()
-        except Exception:
-            pass
+        except Exception as e:
+            if sys.__stderr__ is not None:
+                sys.__stderr__.write(f"[log_util] console output error: {e}\n")
 
         # Report any drops once the queue drains, from the writer thread only.
         # This keeps log_print callers free of I/O and never blocks the
@@ -96,12 +108,7 @@ def _writer_loop() -> None:
             _DROP_COUNT = 0
             warn_ts = datetime.now().strftime("[%H:%M:%S] ")
             warn = f"{warn_ts}[WARN] log_print queue full, dropped {drops} messages\n"
-            try:
-                with open(_LOG_FILE, "a", encoding="utf-8") as f:
-                    f.write(warn)
-                    f.flush()
-            except Exception:
-                pass
+            _write_log_line(warn)
             sys.__stdout__.write(warn)
             sys.__stdout__.flush()
             try:
@@ -110,8 +117,9 @@ def _writer_loop() -> None:
                     dc = mod.DebugConsole()
                     dc.log(warn.rstrip("\n"))
                     dc.set("log_drop", str(drops))
-            except Exception:
-                pass
+            except Exception as e:
+                if sys.__stderr__ is not None:
+                    sys.__stderr__.write(f"[log_util] drop alert console error: {e}\n")
 
         _LOG_QUEUE.task_done()
 

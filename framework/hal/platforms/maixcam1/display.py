@@ -69,7 +69,8 @@ class MaixCam1Display:
         try:
             err = self._disp.show(frame)
             return err == maix.err.Err.ERR_NONE
-        except Exception:
+        except Exception as e:
+            logger.warning("Display show failed: %s", e)
             return False
 
     def width(self) -> int:
@@ -77,19 +78,21 @@ class MaixCam1Display:
         resize(0, 0) would fail."""
         try:
             return self._disp.width() or _FALLBACK_W
-        except Exception:
+        except Exception as e:
+            logger.warning("Display width failed: %s", e)
             return _FALLBACK_W
 
     def height(self) -> int:
         try:
             return self._disp.height() or _FALLBACK_H
-        except Exception:
+        except Exception as e:
+            logger.warning("Display height failed: %s", e)
             return _FALLBACK_H
 
     def close(self) -> None:
         if self._disp is not None:
             try:
                 self._disp.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Display close failed: %s", e)
             self._disp = None

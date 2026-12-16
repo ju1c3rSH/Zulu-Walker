@@ -276,25 +276,14 @@ def read_camera_params_from_capture(cap) -> Dict[str, Any]:
     result = {}
 
     # Read auto_exp first because it governs how exposure behaves.
-    auto_exp_def = next((d for d in CAMERA_PARAM_DEFS if d[1] == "auto_exp"), None)
-    if auto_exp_def:
-        _, key, cap_prop, min_val, max_val = auto_exp_def
+    ordered_defs = sorted(CAMERA_PARAM_DEFS, key=lambda d: d[1] != "auto_exp")
+    for _, key, cap_prop, min_val, max_val in ordered_defs:
         try:
             raw = cap.get(cap_prop)
             if raw is not None:
                 result[key] = max(min_val, min(max_val, int(round(raw))))
-        except Exception:
-            pass
-
-    for display_name, key, cap_prop, min_val, max_val in CAMERA_PARAM_DEFS:
-        if key == "auto_exp":
-            continue
-        try:
-            raw = cap.get(cap_prop)
-            if raw is not None:
-                result[key] = max(min_val, min(max_val, int(round(raw))))
-        except Exception:
-            pass
+        except (cv2.error, TypeError, ValueError) as e:
+            log_print(f"[param_utils] Skipped unreadable prop {key}: {e}")
 
     log_print(f"[param_utils] Read camera HW params: {result}")
     return result
@@ -328,8 +317,8 @@ def apply_camera_params_to_capture(cap, params: Dict[str, Any], user_keys: set =
     if "auto_exp" in params:
         try:
             cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, int(params["auto_exp"]))
-        except Exception:
-            pass
+        except (cv2.error, TypeError, ValueError) as e:
+            log_print(f"[param_utils] Failed to set auto_exp: {e}")
 
     # Switching to manual exposure without an explicit value keeps the current one.
     switching_to_manual = "auto_exp" in params and int(params["auto_exp"]) == 1
@@ -340,13 +329,13 @@ def apply_camera_params_to_capture(cap, params: Dict[str, Any], user_keys: set =
             if current_exposure is not None:
                 params = dict(params)
                 params["exposure"] = int(current_exposure)
-        except Exception:
-            pass
+        except (cv2.error, TypeError, ValueError) as e:
+            log_print(f"[param_utils] Failed to read current exposure: {e}")
 
     for _, key, cap_prop, _, _ in CAMERA_PARAM_DEFS:
         if key not in params or key == "auto_exp":
             continue
         try:
             cap.set(cap_prop, int(params[key]))
-        except Exception:
-            pass
+        except (cv2.error, TypeError, ValueError) as e:
+            log_print(f"[param_utils] Failed to set {key}: {e}")

@@ -287,7 +287,8 @@ class MaixCam2Camera:
             self._cam.gain(int(val))
             self._last_gain = int(val)
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera set_gain(%s) failed: %s", val, e)
             return False
 
     def set_exposure(self, val: int) -> bool:
@@ -297,7 +298,8 @@ class MaixCam2Camera:
             self._cam.exposure(int(val))
             self._last_exposure = int(val)
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera set_exposure(%s) failed: %s", val, e)
             return False
 
     def set(self, prop_id: int, value: int) -> bool:
@@ -318,14 +320,15 @@ class MaixCam2Camera:
                 return self.set_gain(value)
             else:
                 return False
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera set(%s, %s) failed: %s", prop_id, value, e)
             return False
 
     def release(self) -> None:
         if self._cam is not None:
             try:
                 self._cam.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Camera release close failed: %s", e)
             self._cam = None
         self._opened = False

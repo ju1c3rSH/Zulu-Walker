@@ -280,7 +280,8 @@ class MaixCam1Camera:
             return 0.0
         try:
             return self._cam.fps()
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera fps() failed: %s", e)
             return 0.0
 
     @property
@@ -289,7 +290,8 @@ class MaixCam1Camera:
             return 0
         try:
             return self._cam.width()
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera width() failed: %s", e)
             return 0
 
     @property
@@ -298,7 +300,8 @@ class MaixCam1Camera:
             return 0
         try:
             return self._cam.height()
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera height() failed: %s", e)
             return 0
 
     @property
@@ -319,7 +322,8 @@ class MaixCam1Camera:
             return False
         try:
             return self._cam.is_opened()
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera is_opened() failed: %s", e)
             return False
 
     @property
@@ -549,15 +553,16 @@ class MaixCam1Camera:
                 return True
             else:
                 return False
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera set(%s, %s) failed: %s", prop_id, value, e)
             return False
 
     def release(self) -> None:
         if self._cam is not None:
             try:
                 self._cam.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Camera release close failed: %s", e)
             self._cam = None
         # Clear frame caches too: _last_raw holds an Image reference from the
         # closed camera, and leaving it lets the display keep drawing the HUD

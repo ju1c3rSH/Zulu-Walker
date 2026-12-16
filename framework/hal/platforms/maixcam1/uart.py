@@ -117,19 +117,9 @@ class MaixCam1Uart:
 
         if not _HAS_UART:
             return
-        # Mux non-default pins first (A16/A17 already default to UART0; the
-        # helper skips them).
-        if not _ensure_pinmap(port):
-            logger.warning("UART %s 未能确认引脚复用，链路可能不通", port)
-        # UART0 line-contention timing: the system Maix Comm Protocol owns
-        # /dev/serial0. Once this project claims UART0, open kicks the system
-        # service off and triggers an exit handshake before releasing the
-        # port. That is firmware behavior and cannot be removed in code; it is
-        # measured to decide whether switching to UART1 (A19/A18) is worth it.
-        # Timing pinmap and open separately distinguishes handshake contention
-        # from port configuration itself.
         with boot_stage("uart.pinmap"):
-            pass  # _ensure_pinmap was called above; this only marks a time boundary
+            if not _ensure_pinmap(port):
+                logger.warning("UART %s 未能确认引脚复用，链路可能不通", port)
         try:
             with boot_stage("uart.open"):
                 self._uart = _maix_uart.UART(port, baudrate)
@@ -158,7 +148,8 @@ class MaixCam1Uart:
         try:
             n = self._uart.available(timeout=0)
             return max(n, 0)
-        except Exception:
+        except Exception as e:
+            logger.warning("UART in_waiting failed: %s", e)
             return 0
 
     @property
@@ -174,7 +165,8 @@ class MaixCam1Uart:
             self._uart = _maix_uart.UART(self._port, self._baudrate)
             self._connected = True
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning("UART connect failed: %s", e)
             return False
 
     def disconnect(self) -> None:
@@ -182,8 +174,8 @@ class MaixCam1Uart:
         if self._uart is not None:
             try:
                 self._uart.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("UART close failed: %s", e)
             self._uart = None
 
     def send(self, data: bytes) -> int:
@@ -192,7 +184,8 @@ class MaixCam1Uart:
         try:
             n = self._uart.write(data)
             return max(n, 0) if n else 0
-        except Exception:
+        except Exception as e:
+            logger.warning("UART send failed: %s", e)
             return 0
 
     def receive(self, size: int = 1) -> Optional[bytes]:
@@ -206,7 +199,8 @@ class MaixCam1Uart:
         try:
             data = self._uart.read(len=size, timeout=0)
             return bytes(data) if data else None
-        except Exception:
+        except Exception as e:
+            logger.warning("UART receive failed: %s", e)
             return None
 
     def receive_all(self) -> Optional[bytes]:
@@ -217,7 +211,8 @@ class MaixCam1Uart:
         try:
             data = self._uart.read(len=-1, timeout=0)
             return bytes(data) if data else None
-        except Exception:
+        except Exception as e:
+            logger.warning("UART receive_all failed: %s", e)
             return None
 
     def start_receiver(self, callback: Callable[[bytes], None]) -> None:
@@ -231,7 +226,7 @@ class MaixCam1Uart:
                 try:
                     self._receiver_callback(bytes(data))
                 except Exception:
-                    pass
+                    logger.exception("UART receiver callback error")
 
         try:
             self._uart.set_received_callback(_wrapped)
@@ -243,5 +238,5 @@ class MaixCam1Uart:
         if self._uart is not None:
             try:
                 self._uart.set_received_callback(None)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("stop_receiver failed: %s", e)

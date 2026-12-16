@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import logging
 import maix.display
 import maix.err
+
+logger = logging.getLogger(__name__)
 
 
 class MaixCam2Display:
@@ -16,7 +19,8 @@ class MaixCam2Display:
         try:
             err = self._disp.show(frame)
             return err == maix.err.Err.ERR_NONE
-        except Exception:
+        except Exception as e:
+            logger.warning("Display show failed: %s", e)
             return False
 
     def width(self) -> int:
@@ -29,6 +33,6 @@ class MaixCam2Display:
         if self._disp is not None:
             try:
                 self._disp.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Display close failed: %s", e)
             self._disp = None

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import time
-from queue import Queue
+from queue import Empty, Full, Queue
 from threading import Thread
 import numpy as np
 import cv2
@@ -28,26 +28,17 @@ class CameraStream:
         if not self.cap.isOpened():
             raise RuntimeError(f"Failed to open camera source {source}")
 
-        try:
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        except:
-            pass
-        try:
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        except:
-            pass
-        try:
-            self.cap.set(cv2.CAP_PROP_FPS, 120)
-        except:
-            pass
-        try:
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
-        except:
-            pass
-        try:
-            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        except:
-            pass
+        for prop, val in (
+            (cv2.CAP_PROP_FRAME_WIDTH, width),
+            (cv2.CAP_PROP_FRAME_HEIGHT, height),
+            (cv2.CAP_PROP_FPS, 120),
+            (cv2.CAP_PROP_BUFFERSIZE, 2),
+            (cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")),
+        ):
+            try:
+                self.cap.set(prop, val)
+            except (cv2.error, TypeError) as e:
+                log_print(f"CameraStream prop {prop} skipped: {e}")
 
         self.queue = Queue(maxsize=queue_size)
         self.running = True
@@ -108,15 +99,12 @@ class CameraStream:
                 try:
                     self.queue.get_nowait()
                     self._frames_dropped += 1
-                except Exception as e:
-                    log_print(f"Error dropping frame from queue: {e}")
+                except Empty:
                     pass
-
 
             try:
                 self.queue.put_nowait(frame)
-            except Exception as e:
-                log_print(f"Error putting frame into queue: {e}")
+            except Full:
                 pass
 
     def read_frame(self):
@@ -125,7 +113,7 @@ class CameraStream:
         with profiler.timer("frame_capture"):
             try:
                 return self.queue.get_nowait()
-            except:
+            except Empty:
                 return None
 
     def release(self):
