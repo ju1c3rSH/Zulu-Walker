@@ -75,6 +75,7 @@ class ModuleManager:
         self._running = True
         self._wdt_feed = wdt_feed or (lambda: None)
         self._wdt_count = 0
+        self._coord_err_last = 0.0
         self._exit_check = exit_check
         if wdt_feed is not None:
             module_init_kwargs.setdefault('wdt_feed', wdt_feed)
@@ -159,7 +160,7 @@ class ModuleManager:
                         coordinator.loop()
                     except Exception:
                         now = time.monotonic()
-                        if now - getattr(self, "_coord_err_last", 0.0) >= 1.0:
+                        if now - self._coord_err_last >= 1.0:
                             self._coord_err_last = now
                             logger.exception("coordinator.loop() failed")
                     if perf is not None:

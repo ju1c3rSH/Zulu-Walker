@@ -303,6 +303,9 @@ class _MaixNnBase:
     def meta(self) -> ModelMeta:
         return self._meta
 
+    def _infer_warmup(self, img: Any) -> None:
+        raise NotImplementedError
+
     def warmup(self) -> None:
         if self._model is None:
             return
@@ -315,10 +318,7 @@ class _MaixNnBase:
         packet = FramePacket(data=dummy, color=color)
         img, keepalive = _to_maix_image(packet, self._maix_image, self._expected_fmt)
         _ = keepalive
-        if hasattr(self._model, "detect"):
-            self._model.detect(img)
-        elif hasattr(self._model, "classify"):
-            self._model.classify(img)
+        self._infer_warmup(img)
 
     def close(self) -> None:
         self._model = None
@@ -338,32 +338,22 @@ class _MaixNnBase:
 
     @staticmethod
     def _read_input_format(model: Any, maix_image: Any) -> Any:
-        fn = getattr(model, "input_format", None)
-        if callable(fn):
-            try:
-                return fn()
-            except Exception:
-                pass
-        fmt_enum = getattr(maix_image, "Format", None)
-        return getattr(fmt_enum, "FMT_RGB888", None) if fmt_enum is not None else None
+        try:
+            return model.input_format()
+        except Exception:
+            return maix_image.Format.FMT_RGB888
 
     @staticmethod
     def _read_input_size(model: Any) -> tuple[int, int]:
-        w_fn = getattr(model, "input_width", None)
-        h_fn = getattr(model, "input_height", None)
         try:
-            w = int(w_fn()) if callable(w_fn) else 0
-            h = int(h_fn()) if callable(h_fn) else 0
-            return (w, h)
+            return (int(model.input_width()), int(model.input_height()))
         except Exception:
             return (0, 0)
 
     @staticmethod
     def _read_labels(model: Any, fallback: tuple[str, ...]) -> tuple[str, ...]:
-        raw = getattr(model, "labels", None)
-        if raw:
-            return tuple(str(x) for x in raw)
-        return fallback
+        raw = model.labels
+        return tuple(str(x) for x in raw) if raw else fallback
 
 
 class MaixNnDetector(_MaixNnBase):
@@ -378,9 +368,17 @@ class MaixNnDetector(_MaixNnBase):
         maix_image: Any,
         fit: Any,
     ) -> None:
+        if not callable(getattr(model, "detect", None)):
+            raise ContractError(
+                f"model class {type(model).__name__} provides no detect()",
+                E_OUTPUT_LAYOUT_MISMATCH,
+            )
         super().__init__(spec, model, family, labels, maix_image, fit)
         self._default_conf = float(spec.params.get("conf_th", 0.3))
         self._default_iou = float(spec.params.get("iou_th", 0.4))
+
+    def _infer_warmup(self, img: Any) -> None:
+        self._model.detect(img)
 
     def detect(
         self,
@@ -396,11 +394,6 @@ class MaixNnDetector(_MaixNnBase):
                 model=self._meta.name,
                 error_code=E_MODEL_NOT_LOADED,
                 error_message="model is closed",
-            )
-        if not hasattr(self._model, "detect"):
-            raise ContractError(
-                f"model class {type(self._model).__name__} provides no detect()",
-                E_OUTPUT_LAYOUT_MISMATCH,
             )
 
         try:
@@ -465,6 +458,25 @@ class MaixNnDetector(_MaixNnBase):
 class MaixNnClassifier(_MaixNnBase):
     """End-to-end image classifier backed by ``maix.nn.Classifier``."""
 
+    def __init__(
+        self,
+        spec: ModelSpec,
+        model: Any,
+        family: str,
+        labels: tuple[str, ...],
+        maix_image: Any,
+        fit: Any,
+    ) -> None:
+        if not callable(getattr(model, "classify", None)):
+            raise ContractError(
+                f"model class {type(model).__name__} provides no classify()",
+                E_OUTPUT_LAYOUT_MISMATCH,
+            )
+        super().__init__(spec, model, family, labels, maix_image, fit)
+
+    def _infer_warmup(self, img: Any) -> None:
+        self._model.classify(img)
+
     def classify(
         self,
         frame: FramePacket | np.ndarray,
@@ -478,11 +490,6 @@ class MaixNnClassifier(_MaixNnBase):
                 model=self._meta.name,
                 error_code=E_MODEL_NOT_LOADED,
                 error_message="model is closed",
-            )
-        if not hasattr(self._model, "classify"):
-            raise ContractError(
-                f"model class {type(self._model).__name__} provides no classify()",
-                E_OUTPUT_LAYOUT_MISMATCH,
             )
 
         try:

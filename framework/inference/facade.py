@@ -168,6 +168,11 @@ class AIFacade:
         return canonical.target_size[1] if canonical is not None else 0
 
     @property
+    def engine_id(self) -> str:
+        """The configured inference engine identifier."""
+        return self._engine_id
+
+    @property
     def labels(self) -> list[str]:
         """The label list of the active model."""
         runtime = self._active

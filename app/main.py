@@ -97,16 +97,6 @@ def _vision_manager_of(manager):
     return getter() if callable(getter) else None
 
 
-def _attr(obj, name, default=""):
-    """Read an attribute that may be a property or a method."""
-    if obj is None:
-        return default
-    value = getattr(obj, name, default)
-    if callable(value):
-        value = value()
-    return value
-
-
 def _panel_of(machine, cfg: dict):
     """The desktop panel, when the platform offers one.
 
@@ -212,7 +202,7 @@ def _panel_fingerprint(machine, vm, cfg: dict) -> tuple:
         camera = hub.get(pipeline_id) if hub is not None else None
     frame_serial = getattr(camera, "frame_serial", None) if camera is not None else None
     ai = getattr(machine, "ai", None)
-    link_ok = bool(_attr(ai, "loaded", False))
+    link_ok = bool(getattr(ai, "loaded", False)) if ai is not None else False
     results_gen = getattr(vm, "results_gen", None) if vm is not None else None
     alert = ""
     if vm is not None and results_gen is None:
@@ -249,11 +239,11 @@ def _panel_content(machine, vm, cfg: dict):
             error_code = getattr(ai_result, "error_code", "") or ""
 
     ai = getattr(machine, "ai", None)
-    labels = _attr(ai, "labels", []) or []
-    engine = str(_attr(ai, "_engine_id", "") or "ai")
-    model = str(_attr(ai, "active_model", "") or "")
+    labels = (getattr(ai, "labels", None) or []) if ai is not None else []
+    engine = str(getattr(ai, "engine_id", "") or "ai") if ai is not None else "ai"
+    model = str(getattr(ai, "active_model", "") or "") if ai is not None else ""
     fps = vm.get_pipeline_fps(pipeline_id) if vm is not None else 0.0
-    loaded = bool(_attr(ai, "loaded", False))
+    loaded = bool(getattr(ai, "loaded", False)) if ai is not None else False
 
     state = hud.HudState(
         mode="DESKTOP",

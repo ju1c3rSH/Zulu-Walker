@@ -163,7 +163,7 @@ def test_the_app_reports_the_ai_fault_in_the_alert_bar():
     class _Ai:
         loaded = False
         labels = ["ball"]
-        _engine_id = "onnxruntime"
+        engine_id = "onnxruntime"
         active_model = "yolo11n"
 
     class _Machine:

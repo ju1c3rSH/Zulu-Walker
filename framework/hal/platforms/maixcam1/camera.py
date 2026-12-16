@@ -108,6 +108,9 @@ class MaixCam1Camera:
         #     last_raw directly; this numpy array only serves the cv2 fallback
         #     and the tuning page).
         self.stage_ms: dict = {"read": 0.0, "convert": 0.0}
+        self._lazy_convert: bool = False
+        self._conv_fmt: Optional[str] = None
+        self._conv_fmt_ts: float = 0.0
         # Whether nonblocking reads are available: older CAM1 firmware may
         # reject the block kwarg. Probe once and cache the result; read_raw
         # then chooses nonblocking (preserving stalled-frame detection) or
@@ -401,7 +404,7 @@ class MaixCam1Camera:
             return None
         self._last_raw = raw
         self._frame_serial += 1
-        if self.__dict__.get("_lazy_convert", False):
+        if self._lazy_convert:
             return self._ingest_lazy(raw)
         _t0 = time.perf_counter()
         np_rgb = maix.image.image2cv(raw, ensure_bgr=False, copy=True)
@@ -452,19 +455,8 @@ class MaixCam1Camera:
         self._lazy_convert = bool(enabled)
 
     def _mark_stage(self, key: str, t0: float) -> None:
-        """Record one stage duration in milliseconds.
-
-        If the container is missing, create it lazily in the instance dict
-        (``self.__dict__``) rather than as a class attribute: a mutable class
-        default would be shared by all instances, and one instance writing to
-        it would corrupt another, a bug that is hard to trace on the bench.
-        Using ``__dict__.get`` avoids sharing and also lets instances built
-        without __init__ (test stubs) work without gaining an extra field.
-        """
-        st = self.__dict__.get("stage_ms")
-        if st is None:
-            st = self.__dict__["stage_ms"] = {"read": 0.0, "convert": 0.0}
-        st[key] = (time.perf_counter() - t0) * 1000.0
+        """Record one stage duration in milliseconds."""
+        self.stage_ms[key] = (time.perf_counter() - t0) * 1000.0
 
     def _note_conv(self, t0: float, raw=None) -> None:
         """``[PERF] conv`` probe: per-frame image2cv cost plus source format.
@@ -475,13 +467,10 @@ class MaixCam1Camera:
         if not perf_detail_enabled():
             return
         now = time.monotonic()
-        tag = self.__dict__.get("_conv_fmt")
-        if tag is None or now - self.__dict__.get("_conv_fmt_ts", 0.0) >= 1.0:
-            tag = _fmt_tag(raw if raw is not None
-                           else self.__dict__.get("_last_raw"))
-            self.__dict__["_conv_fmt"] = tag
-            self.__dict__["_conv_fmt_ts"] = now
-        perf_note("conv", (time.perf_counter() - t0) * 1000.0, f"src={tag} out=BGR")
+        if self._conv_fmt is None or now - self._conv_fmt_ts >= 1.0:
+            self._conv_fmt = _fmt_tag(raw if raw is not None else self._last_raw)
+            self._conv_fmt_ts = now
+        perf_note("conv", (time.perf_counter() - t0) * 1000.0, f"src={self._conv_fmt} out=BGR")
 
     def read_raw(self) -> Optional[np.ndarray]:
         """Read a frame for the main pipeline; nonblocking, empty = None (stall).
