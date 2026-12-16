@@ -58,7 +58,7 @@ def supports_platform(module_or_cls, platform: Optional[str]) -> bool:
 
 
 class ModuleManager:
-    MAIN_LOOP_DELAY = 0.002
+    MAIN_LOOP_DELAY = 0.005
 
     def __init__(
         self,
@@ -78,6 +78,11 @@ class ModuleManager:
         self._exit_check = exit_check
         if wdt_feed is not None:
             module_init_kwargs.setdefault('wdt_feed', wdt_feed)
+        cfg = module_init_kwargs.get("config")
+        raw_delay = cfg.get("main_loop_delay_s") if isinstance(cfg, dict) else None
+        self._main_loop_delay_override = (
+            max(0.0, float(raw_delay)) if raw_delay is not None else None
+        )
         self._module_init_kwargs = module_init_kwargs
 
     def register(self, name: str) -> bool:
@@ -188,7 +193,12 @@ class ModuleManager:
                     perf["n"] += 1
                     _mainloop_perf_flush(perf)
 
-                time.sleep(self.MAIN_LOOP_DELAY)
+                delay = (
+                    self._main_loop_delay_override
+                    if self._main_loop_delay_override is not None
+                    else self.MAIN_LOOP_DELAY
+                )
+                time.sleep(delay)
             except KeyboardInterrupt:
                 break
             except Exception:

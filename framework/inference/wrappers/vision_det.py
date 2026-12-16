@@ -63,6 +63,8 @@ class RawDetAPI:
         self._score_activation = str(
             params.get("score_activation", DEFAULT_SCORE_ACTIVATION)
         )
+        self._labels_src: Any = None
+        self._labels_cache: tuple[str, ...] = ()
 
     def detect(self, frame: Any, **kwargs: Any) -> list[Detection]:
         """Run one detection on a frame and return source frame detections."""
@@ -70,7 +72,11 @@ class RawDetAPI:
         iou_th = float(kwargs.pop("iou_th", self._iou_th))
         output_layout = str(kwargs.pop("output_layout", self._output_layout))
         score_activation = str(kwargs.pop("score_activation", self._score_activation))
-        labels = _label_list(self._rt)
+        raw_labels = getattr(self._rt, "labels", None)
+        if raw_labels is not self._labels_src:
+            self._labels_src = raw_labels
+            self._labels_cache = _label_tuple(self._rt)
+        labels = self._labels_cache
         if not labels:
             raise ModelConfigError(
                 "The logical model has no label list, the class count is unknown",
@@ -108,6 +114,8 @@ class End2endDetAPI:
         params = _params(rt)
         self._conf_th = float(params.get("conf_th", DEFAULT_CONF_TH))
         self._iou_th = float(params.get("iou_th", DEFAULT_IOU_TH))
+        self._labels_src: Any = None
+        self._labels_cache: tuple[str, ...] = ()
 
     def detect(self, frame: Any, **kwargs: Any) -> list[Detection]:
         """Run one detection on a frame and return source frame detections."""
@@ -116,7 +124,11 @@ class End2endDetAPI:
         objects = self._rt.engine.run(
             {LOGICAL_INPUT_NAME: frame}, conf_th=conf_th, iou_th=iou_th
         )[self._main_out]
-        labels = _label_list(self._rt)
+        raw_labels = getattr(self._rt, "labels", None)
+        if raw_labels is not self._labels_src:
+            self._labels_src = raw_labels
+            self._labels_cache = _label_tuple(self._rt)
+        labels = self._labels_cache
         return [
             _to_detection(obj, labels)
             for obj in objects
@@ -139,11 +151,13 @@ def _params(rt: Any) -> dict[str, Any]:
     return dict(params) if params else {}
 
 
-def _label_list(rt: Any) -> list[str]:
+def _label_tuple(rt: Any) -> tuple[str, ...]:
     labels = getattr(rt, "labels", None)
     if not labels:
-        return []
-    return [str(label) for label in labels]
+        return ()
+    if isinstance(labels, tuple) and all(isinstance(x, str) for x in labels):
+        return labels
+    return tuple(str(label) for label in labels)
 
 
 def _main_output_name(rt: Any) -> str:

@@ -124,7 +124,7 @@ class ClassifyKwargs(TypedDict, total=False):
     top_k: int
 
 
-@dataclass
+@dataclass(slots=True)
 class Keypoint:
     x: float
     y: float
@@ -134,14 +134,14 @@ class Keypoint:
     name: str = ""
 
 
-@dataclass
+@dataclass(slots=True)
 class MaskStats:
     center_x: float = 0.0
     center_y: float = 0.0
     area_px: int = 0
 
 
-@dataclass
+@dataclass(slots=True)
 class SegmentResult:
     class_id: int
     center_x: float
@@ -155,7 +155,7 @@ class SegmentResult:
     detection: Detection = field(default=None)  # type: ignore[assignment]
 
 
-@dataclass
+@dataclass(slots=True)
 class Detection:
     x: int
     y: int
