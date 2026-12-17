@@ -63,6 +63,7 @@ class FakeImage:
 def fake_firmware(monkeypatch):
     module = types.ModuleType("maix.image")
     module.Color = FakeColor
+    module.string_size = lambda text, scale=1.0, thickness=1: (len(text) * 8, 15)
     parent = types.ModuleType("maix")
     parent.image = module
     monkeypatch.setitem(sys.modules, "maix", parent)
@@ -126,6 +127,18 @@ def test_text_uses_the_scale_calibrated_for_the_line_height(fake_firmware):
 
 def test_text_size_reports_the_firmware_measurement(fake_firmware):
     canvas = MaixCanvas(FakeImage())
+    assert canvas.text_size("abcd", 15) == (32, 15)
+
+
+def test_text_size_uses_module_level_string_size_when_image_lacks_it(fake_firmware):
+    class ImageWithoutStringSize:
+        def width(self):
+            return 640
+
+        def height(self):
+            return 480
+
+    canvas = MaixCanvas(ImageWithoutStringSize())
     assert canvas.text_size("abcd", 15) == (32, 15)
 
 

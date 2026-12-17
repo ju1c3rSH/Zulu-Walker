@@ -270,6 +270,67 @@ class VisionManager:
 
         return None, all_results, any_fresh
 
+    def _adjust_exposure(self) -> None:
+        """Adjust camera sensor gain via PI loop on the configured ROI."""
+        if not self._aec_enabled:
+            return
+        cam = self._hub.get(self._aec_cam_id or "main")
+        if cam is None:
+            return
+        rgb = getattr(cam, "last_rgb", None)
+        bgr = getattr(cam, "last_frame", None)
+        if rgb is not None:
+            frame, code = rgb, cv2.COLOR_RGB2GRAY
+        elif bgr is not None:
+            frame, code = bgr, cv2.COLOR_BGR2GRAY
+        else:
+            return
+        try:
+            h, w = frame.shape[:2]
+            roi = self._aec_cfg.get("roi", [0.4, 0.7, 0.0, 1.0])
+            ry0, ry1 = int(h * roi[0]), int(h * roi[1])
+            rx0, rx1 = int(w * roi[2]), int(w * roi[3])
+            if ry1 <= ry0 or rx1 <= rx0:
+                return
+            patch = frame[ry0:ry1, rx0:rx1]
+            gray = patch if patch.ndim == 2 else cv2.cvtColor(patch, code)
+            mean_val = float(np.mean(gray))
+
+            alpha = self._aec_cfg.get("ema_alpha", 0.1)
+            if self._aec_ema is None:
+                self._aec_ema = mean_val
+            else:
+                self._aec_ema = (1.0 - alpha) * self._aec_ema + alpha * mean_val
+
+            target = self._aec_cfg.get("target_mean", 80)
+            deadband = self._aec_cfg.get("deadband", 8)
+            err = target - self._aec_ema
+            if abs(err) <= deadband:
+                return
+
+            max_i = self._aec_cfg.get("max_i", 100)
+            self._aec_err_i = max(-max_i, min(max_i, self._aec_err_i + err))
+
+            kp = self._aec_cfg.get("kp", 0.5)
+            ki = self._aec_cfg.get("ki", 0.05)
+            delta = kp * err + ki * self._aec_err_i
+
+            last_gain = getattr(cam, "last_gain", None)
+            if last_gain is None:
+                return
+            gain_min = self._aec_cfg.get("gain_min", 50)
+            gain_max = self._aec_cfg.get("gain_max", 600)
+            new_gain = max(gain_min, min(gain_max, int(last_gain + delta)))
+
+            if new_gain != last_gain and hasattr(cam, "set_gain"):
+                cam.set_gain(new_gain)
+                logger.debug(
+                    "AEC: gain %s->%s mean=%.1f ema=%.1f err=%.1f delta=%.1f",
+                    last_gain, new_gain, mean_val, self._aec_ema, err, delta,
+                )
+        except Exception:
+            logger.warning("AEC adjust_exposure failed", exc_info=True)
+
     def get_display_frame(self):
         """The most recently composed frame, or None without a composer."""
         return self._composer.frame if self._composer is not None else None

@@ -79,7 +79,12 @@ class MaixCanvas:
     def text_size(self, text: str, size: int) -> Size:
         if not text:
             return 0, 0
-        width, height = self._img.string_size(
+        from maix import image as maix_image
+
+        size_fn = getattr(maix_image, "string_size", None)
+        if size_fn is None:
+            size_fn = self._img.string_size
+        width, height = size_fn(
             text, scale=scale_for(size, _UNIT_PX), thickness=self._thickness(size)
         )
         return int(width), int(height)

@@ -432,3 +432,25 @@ def test_parse_mud_metadata_handles_long_80_class_inline_labels(monkeypatch, tmp
     assert len(labels) == 80
     assert labels[0] == "class_0"
     assert labels[-1] == "class_79"
+
+
+def test_vision_manager_adjust_exposure_runs_without_attribute_error(tmp_path):
+    from modules.zw_opencv_module.vision_manager import VisionManager
+
+    gains = []
+    cam = SimpleNamespace(
+        camera_id="main",
+        last_rgb=np.full((20, 20, 3), 20, dtype=np.uint8),
+        last_frame=None,
+        last_gain=200,
+        set_gain=lambda v: gains.append(v),
+        aec_config={"enabled": True, "target_mean": 120, "adjust_interval_frames": 1},
+    )
+    hub = SimpleNamespace(get=lambda cid: cam if cid == "main" else None)
+
+    vm = VisionManager(camera_hub=hub, config_path=str(tmp_path / "missing.yaml"))
+    vm._aec_enabled = True
+    vm._aec_cam_id = "main"
+    vm._aec_cfg = cam.aec_config
+    vm._adjust_exposure()
+    assert len(gains) == 1 and gains[0] > 200
