@@ -1,0 +1,8 @@
+name: zw_uart_module
+entrypoint: "modules.zw_uart_module.module:UartModule"
+platforms: []
+default_domain: "core"
+hal_requires: ["uart"]
+hal_optional: []
+depends_on: []
+config_key: null

@@ -44,6 +44,9 @@ files:
   - framework\event_bus.py
   - framework\log.py
   - framework\module_manager.py
+  - framework\runtime\__init__.py
+  - framework\runtime\descriptor.py
+  - framework\runtime\loader.py
   - framework\slot.py
   - framework\ui_state.py
   - framework\state_machine\__init__.py
@@ -123,7 +126,11 @@ files:
   - framework\inference\wrappers\__init__.py
   - framework\inference\wrappers\vision_det.py
   - modules\zw_battery_module\__init__.py
+  - modules\zw_battery_module\module.py
+  - modules\zw_battery_module\module.yaml
   - modules\zw_opencv_module\__init__.py
+  - modules\zw_opencv_module\module.py
+  - modules\zw_opencv_module\module.yaml
   - modules\zw_opencv_module\config\camera_config.yaml
   - modules\zw_opencv_module\config\vision_config.yaml
   - modules\zw_opencv_module\models\__init__.py

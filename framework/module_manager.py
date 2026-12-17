@@ -2,10 +2,17 @@ from __future__ import annotations
 
 import importlib
 import logging
+from pathlib import Path
 import time
 from typing import Callable, Dict, Optional
 
 from framework.hal import Machine
+from framework.runtime.descriptor import DomainContext, ModuleDescriptor, RuntimeModule
+from framework.runtime.loader import (
+    discover_module_descriptor,
+    filter_by_platform,
+    instantiate_module,
+)
 from utils.log_util import log_print, perf_enabled, perf_interval_s
 from utils.thread_cpu import thread_cpu
 
@@ -72,6 +79,7 @@ class ModuleManager:
         self._event_bus = event_bus
         self.modules: Dict[str, object] = {}
         self._loop_methods: Dict[str, callable] = {}
+        self._stop_methods: Dict[str, callable] = {}
         self._running = True
         self._wdt_feed = wdt_feed or (lambda: None)
         self._wdt_count = 0
@@ -97,13 +105,26 @@ class ModuleManager:
 
     def load(self, name: str) -> bool:
         try:
+            platform_name = getattr(self._machine, "platform", None)
+            modules_dir = Path(__file__).resolve().parents[1] / "modules"
+            if (modules_dir / name / "module.yaml").is_file():
+                desc = discover_module_descriptor(name, modules_dir=modules_dir)
+                if not filter_by_platform([desc], platform_name):
+                    logger.info(
+                        "Module '%s' skipped on platform '%s' (module.yaml platforms=%s)",
+                        name,
+                        platform_name,
+                        desc.platforms,
+                    )
+                    return True
+
             full_name = f"modules.{name}"
             mod = importlib.import_module(full_name)
-            if not supports_platform(mod, getattr(self._machine, "platform", None)):
+            if not supports_platform(mod, platform_name):
                 logger.info(
                     "Module '%s' skipped on platform '%s' (declares PLATFORMS=%s)",
                     name,
-                    getattr(self._machine, "platform", None),
+                    platform_name,
                     getattr(mod, "PLATFORMS", None),
                 )
                 return True
@@ -114,8 +135,34 @@ class ModuleManager:
                 mod.start()
             if hasattr(mod, "loop"):
                 self._loop_methods[name] = mod.loop
+            if hasattr(mod, "stop"):
+                self._stop_methods[name] = mod.stop
             return True
-        except Exception as e:
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return False
+
+    def load_runtime_module(self, descriptor: ModuleDescriptor, ctx: DomainContext) -> bool:
+        """Instantiate, setup, start, and register a ``RuntimeModule``."""
+        try:
+            platform_name = getattr(self._machine, "platform", None)
+            if not filter_by_platform([descriptor], platform_name):
+                logger.info(
+                    "Module '%s' skipped on platform '%s' (platforms=%s)",
+                    descriptor.name,
+                    platform_name,
+                    descriptor.platforms,
+                )
+                return True
+            instance: RuntimeModule = instantiate_module(descriptor)
+            instance.setup(ctx)
+            instance.start()
+            self.modules[descriptor.name] = instance
+            self._loop_methods[descriptor.name] = instance.step
+            self._stop_methods[descriptor.name] = instance.stop
+            return True
+        except Exception:
             import traceback
             traceback.print_exc()
             return False
@@ -203,12 +250,12 @@ class ModuleManager:
 
     def stop_all(self) -> None:
         self._running = False
-        for name, mod in self.modules.items():
-            if hasattr(mod, "stop"):
-                try:
-                    mod.stop()
-                except Exception:
-                    ...
+        for name, stop_fn in list(self._stop_methods.items()):
+            try:
+                stop_fn()
+            except Exception:
+                logger.exception("Module '%s' stop() failed", name)
+        self._stop_methods.clear()
         self._loop_methods.clear()
         if self._machine:
             self._machine.close()

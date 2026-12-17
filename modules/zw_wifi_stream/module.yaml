@@ -1,0 +1,8 @@
+name: zw_wifi_stream
+entrypoint: "modules.zw_wifi_stream.module:WifiStreamModule"
+platforms: ["maixcam2"]
+default_domain: "core"
+hal_requires: []
+hal_optional: []
+depends_on: []
+config_key: "streaming"

@@ -1,0 +1,8 @@
+name: zw_battery_module
+entrypoint: "modules.zw_battery_module.module:BatteryModule"
+platforms: []
+default_domain: "core"
+hal_requires: []
+hal_optional: ["battery"]
+depends_on: []
+config_key: "battery"
