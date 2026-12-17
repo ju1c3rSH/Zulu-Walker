@@ -414,3 +414,21 @@ def test_maix_nn_malformed_keypoints_raises_contract_error(monkeypatch, tmp_path
         with pytest.raises(ContractError) as exc:
             det.detect(np.zeros((32, 32, 3), dtype=np.uint8))
         assert exc.value.code == E_OUTPUT_LAYOUT_MISMATCH
+
+
+def test_parse_mud_metadata_handles_long_80_class_inline_labels(monkeypatch, tmp_path):
+    from framework.ai.backends.maix_nn import parse_mud_metadata
+
+    coco_80 = ", ".join(f"class_{i}" for i in range(80))
+    assert len(coco_80) > 600
+    mud = _write_mud(tmp_path / "yolo11n.mud", "yolo11", labels=coco_80)
+
+    def _raise_enametoolong(self, *args, **kwargs):
+        raise OSError(36, "File name too long")
+
+    monkeypatch.setattr(Path, "is_file", _raise_enametoolong)
+    model_type, labels, _ = parse_mud_metadata(mud)
+    assert model_type == "yolo11"
+    assert len(labels) == 80
+    assert labels[0] == "class_0"
+    assert labels[-1] == "class_79"

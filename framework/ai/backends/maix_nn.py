@@ -136,17 +136,21 @@ def parse_mud_metadata(mud_path: str) -> tuple[str, tuple[str, ...], str]:
     raw_labels = parser.get("extra", "labels", fallback="").strip()
     labels: tuple[str, ...] = ()
     if raw_labels:
-        candidate = Path(mud_path).parent / raw_labels
-        if os.path.isfile(raw_labels):
+        label_file: Optional[Path] = None
+        if "," not in raw_labels and "\n" not in raw_labels:
+            for probe in (Path(raw_labels), Path(mud_path).parent / raw_labels):
+                try:
+                    if probe.is_file():
+                        label_file = probe
+                        break
+                except OSError:
+                    # Inline label strings longer than NAME_MAX (255 bytes) raise
+                    # ENAMETOOLONG on stat() in Linux / Python 3.13.
+                    continue
+        if label_file is not None:
             labels = tuple(
                 line.strip()
-                for line in Path(raw_labels).read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            )
-        elif candidate.is_file():
-            labels = tuple(
-                line.strip()
-                for line in candidate.read_text(encoding="utf-8").splitlines()
+                for line in label_file.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             )
         else:
