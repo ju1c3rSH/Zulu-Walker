@@ -13,31 +13,17 @@ from .shm_slot import (
     ShmSnapshot,
     cleanup_stale_shm,
 )
-from .vision_channel import (
-    MAX_DETS,
-    RESULT_SHM_BYTES,
-    ShmFrameSlot,
-    ShmResultSnapshot,
-    ShmResultSlot,
-)
-from .vision_process import ProcessVisionProxy
 
 __all__ = [
     "BytesSlotCodec",
     "DEFAULT_SHM_PREFIX",
     "DEFAULT_SLOT_BYTES",
     "JsonSlotCodec",
-    "MAX_DETS",
     "PipeCmdReceiver",
     "PipeCmdSender",
     "PipeEventEmitter",
     "PipeEventReceiver",
-    "ProcessVisionProxy",
-    "RESULT_SHM_BYTES",
     "ShmDoubleBufferSlot",
-    "ShmFrameSlot",
-    "ShmResultSnapshot",
-    "ShmResultSlot",
     "ShmSeqLockSlot",
     "ShmSnapshot",
     "SlotCodec",

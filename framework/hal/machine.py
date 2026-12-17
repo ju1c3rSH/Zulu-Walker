@@ -10,7 +10,6 @@ import yaml
 
 from framework.hal.camera_hub import CameraHub
 from framework.hal.interface import AIInference, Battery, Display, Uart
-from framework.runtime.resources import validate_resource_names
 
 if TYPE_CHECKING:
     from framework.ai.manager import ModelManager
@@ -131,6 +130,7 @@ class Machine:
         battery: Optional[Battery] = None,
         canvas_factory: Optional[object] = None,
         model_manager: Optional["ModelManager"] = None,
+        owned_resources: Optional[frozenset[str]] = None,
     ) -> None:
         self.camera_hub = camera_hub
         self.display = display
@@ -138,15 +138,11 @@ class Machine:
         self.ai = ai
         self.model_manager = model_manager
         self.platform = platform
-        # Platform capability hooks (probed via getattr, never hard imports):
         self.exit_check = exit_check
         self.sys_info = sys_info
-        # Turns a frame into a UI Canvas; None on a platform without one, in
-        # which case the vision module simply renders no HUD.
         self.canvas_factory = canvas_factory
-        # Optional fuel gauge: an instance on platforms with a PMU/sysfs gauge,
-        # None elsewhere. Constructed in create(), so the main loop is untouched.
         self.battery = battery
+        self._owned_resources = owned_resources
 
     @classmethod
     def _role_resources(cls, role: str, has_panel: bool) -> tuple[str, ...]:
@@ -200,6 +196,8 @@ class Machine:
         cfg: Optional[dict[str, Any]] = None,
     ) -> "Machine":
         """Build a Machine initializing only the HAL resources owned by a domain."""
+        from framework.runtime.resources import validate_resource_names
+
         owned = set(validate_resource_names(resources, owner="domain"))
 
         bt = BootTimer("machine") if BootTimer else None
@@ -383,10 +381,13 @@ class Machine:
             battery=battery,
             canvas_factory=canvas_factory,
             model_manager=model_manager,
+            owned_resources=frozenset(owned),
         )
 
     def close(self) -> None:
-        if self.camera_hub:
+        if self.camera_hub and (
+            self._owned_resources is None or "cameras" in self._owned_resources
+        ):
             try:
                 self.camera_hub.release_all()
             except Exception as e:

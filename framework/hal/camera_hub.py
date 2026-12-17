@@ -65,7 +65,9 @@ class CameraHub:
     @classmethod
     def init_instance(cls, platform: str) -> "CameraHub":
         if cls._instance is not None:
-            return cls._instance
+            if cls._instance._platform == platform:
+                return cls._instance
+            cls._instance.release_all()
         cls._instance = cls(platform)
         cls._platform_module = importlib.import_module(f"framework.hal.platforms.{platform}")
         return cls._instance

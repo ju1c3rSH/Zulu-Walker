@@ -21,14 +21,8 @@ def configure_opencv_threads(threads: Optional[int] = None) -> None:
         pass
 
 
-def init(machine: Machine, event_bus=None, wdt_feed=None, vision_proxy=None, **kwargs) -> None:
+def init(machine: Machine, event_bus=None, wdt_feed=None, **kwargs) -> None:
     global _vision_manager, _legacy_shim
-    if vision_proxy is not None:
-        # Process mode: Control keeps the IPC proxy instead of importing cv2/VisionManager.
-        _vision_manager = vision_proxy
-        _legacy_shim = None
-        return
-
     from .vision_manager import VisionManager, _LegacyCameraManagerShim
 
     cfg = kwargs.get("config") or {}

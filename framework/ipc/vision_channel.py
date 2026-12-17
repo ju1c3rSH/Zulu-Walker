@@ -13,17 +13,9 @@ from framework.ipc.shm_slot import (
     ShmSeqLockSlot,
     cleanup_stale_shm,
 )
-from modules.zw_opencv_module.ipc_codec import (
-    FLAG_AI_OK,
-    FLAG_FRESH,
-    FLAG_RECONNECTING,
-    FLAG_SUCCESS,
-    MAX_DETS,
-    DetectionCodec,
-    DetectionPayload,
-)
 
 RESULT_SHM_BYTES = DEFAULT_SLOT_BYTES
+MAX_DETS = 128
 ShmFrameSlot = ShmDoubleBufferSlot
 
 
@@ -46,7 +38,9 @@ class ShmResultSlot:
     """Backward-compatible facade backed by ``ShmSeqLockSlot`` + ``DetectionCodec``."""
 
     def __init__(self, *, name: Optional[str] = None, create: bool = True) -> None:
-        self._slot: ShmSeqLockSlot[DetectionPayload] = ShmSeqLockSlot(
+        from modules.zw_opencv_module.ipc_codec import DetectionCodec
+
+        self._slot: ShmSeqLockSlot[Any] = ShmSeqLockSlot(
             size=RESULT_SHM_BYTES,
             codec=DetectionCodec(),
             name=name,
@@ -68,6 +62,8 @@ class ShmResultSlot:
         detections: Sequence[Detection] = (),
         extra: Optional[dict[str, Any]] = None,
     ) -> int:
+        from modules.zw_opencv_module.ipc_codec import DetectionPayload
+
         payload = DetectionPayload(
             frame_serial=frame_serial,
             fps=fps,
@@ -109,10 +105,6 @@ class ShmResultSlot:
 
 __all__ = [
     "DEFAULT_SHM_PREFIX",
-    "FLAG_AI_OK",
-    "FLAG_FRESH",
-    "FLAG_RECONNECTING",
-    "FLAG_SUCCESS",
     "MAX_DETS",
     "RESULT_SHM_BYTES",
     "ShmFrameSlot",

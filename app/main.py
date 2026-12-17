@@ -1,30 +1,22 @@
-"""Application skeleton and entry point for a new project.
-
-Copy this layer and place orchestration in ``app.coordinator``. Entry points:
-desktop/linux via ``python run.py main`` (platform from project_config.yaml);
-MaixCAM2 firmware via the ``deploy/maixcam/main.py`` shell.
+"""Application skeleton and entry point.
 
 Startup rules:
 1. Construct and feed the watchdog before any slow step; feed between steps.
-2. Inject platform capabilities into objects created before ``Machine.create``
+2. Inject platform capabilities into objects created before ``Machine.create_for_domain``
    through setters, never their constructors.
-3. Overlay composition runs in the vision thread, not a display thread; the
-   main loop pumps sinks each tick.
+3. Domain placement (``in_process`` / ``thread`` / ``process``) and HAL ownership are
+   driven declaratively by ``project_config.yaml`` via ``build_runtime_plan``.
 """
 
 from __future__ import annotations
 
+import importlib
+from typing import Any, Optional
+
 
 def _make_wdt_feed(platform: str = "maixcam2"):
-    """Build a 1 Hz-throttled watchdog feed, or a no-op where unsupported.
-
-    Probe the watchdog on the active platform module: a hardcoded ``maixcam2``
-    import raises on every boot for boards without ``nn.YOLO11`` (MaixCAM-Pro),
-    whose watchdog is a firmware stub regardless.
-    """
+    """Build a 1 Hz-throttled watchdog feed, or a no-op where unsupported."""
     try:
-        import importlib
-
         platform_mod = importlib.import_module(f"framework.hal.platforms.{platform}")
         create_watchdog = getattr(platform_mod, "create_watchdog", None)
         wdt = create_watchdog() if callable(create_watchdog) else None
@@ -51,7 +43,6 @@ def _make_wdt_feed(platform: str = "maixcam2"):
             fails[0] += 1
             print(f"[WDT] feed FAIL x{fails[0]}: {e}")
 
-    # Countdown starts at construction; close the boot gap immediately.
     try:
         wdt.feed()
         last[0] = time.monotonic()
@@ -62,13 +53,7 @@ def _make_wdt_feed(platform: str = "maixcam2"):
 
 
 def _apply_observability(cfg: dict) -> None:
-    """Apply ``observability`` / ``perf_log`` config to the log gates.
-
-    Args:
-        cfg: Parsed project config; missing keys leave the current gates unchanged.
-
-    Call once at startup, before modules emit perf lines.
-    """
+    """Apply ``observability`` / ``perf_log`` config to the log gates."""
     from utils import log_util
 
     obs = cfg.get("observability") or {}
@@ -89,7 +74,7 @@ def _apply_observability(cfg: dict) -> None:
 
 
 def _vision_manager_of(manager):
-    """Return the vision manager exposed by the vision module, or None."""
+    """Return the vision manager exposed by the perception module, or None."""
     mod = manager.modules.get("zw_opencv_module")
     if mod is None:
         return None
@@ -97,20 +82,21 @@ def _vision_manager_of(manager):
     return getter() if callable(getter) else None
 
 
+def _has_desktop_panel(platform: str) -> bool:
+    try:
+        platform_mod = importlib.import_module(f"framework.hal.platforms.{platform}")
+        return callable(getattr(platform_mod, "create_panel", None))
+    except Exception:
+        return False
+
+
 def _panel_of(machine, cfg: dict):
-    """The desktop panel, when the platform offers one.
-
-    The device has no panel window - it shows the same HUD on its LCD - so
-    the capability hook is absent there and the LCD path stays untouched.
-    """
-    import importlib
-
+    """The desktop panel, when the platform offers one."""
     from utils.log_util import log_print
 
     platform = getattr(machine, "platform", "maixcam2")
     try:
-        platform_mod = importlib.import_module(
-            f"framework.hal.platforms.{platform}")
+        platform_mod = importlib.import_module(f"framework.hal.platforms.{platform}")
     except Exception:
         return None
     factory = getattr(platform_mod, "create_panel", None)
@@ -144,16 +130,9 @@ def _panel_of(machine, cfg: dict):
 
 
 def _camera_frame(machine, vm, pipeline_id: str):
-    """The newest camera frame, without touching the inference queue.
+    """The newest camera frame, without touching the inference queue."""
+    from framework.hal.interface.frame import frame_for_display
 
-    The camera is asked for through its pipeline: a pipeline id is not a
-    camera id (the vision module names them independently, "cam_main" versus
-    "main"), so the hub lookup would miss and the panel would show black.
-
-    The device camera keeps a native image buffer; the desktop camera keeps
-    the frame it just captured.  Either way the display reads it and the
-    pipeline keeps its own copy, so a panel never starves the detector.
-    """
     getter = getattr(vm, "get_pipeline", None) if vm is not None else None
     pipeline = getter(pipeline_id) if callable(getter) else None
     camera = getattr(pipeline, "camera", None)
@@ -162,7 +141,7 @@ def _camera_frame(machine, vm, pipeline_id: str):
         camera = hub.get(pipeline_id) if hub is not None else None
     if camera is None:
         return None
-    return getattr(camera, "last_frame", None)
+    return frame_for_display(camera)
 
 
 def _hits_of(detections, labels):
@@ -226,8 +205,7 @@ def _panel_content(machine, vm, cfg: dict):
     results = vm.get_all_results() if vm is not None else {}
     pipeline_id = next(iter(results), None)
     if pipeline_id is None:
-        cameras = cfg.get("cameras") or []
-        pipeline_id = str(cameras[0].get("camera_id", "main")) if cameras else "main"
+        pipeline_id = _default_pipeline_id(cfg)
 
     ai_result = (results.get(pipeline_id) or {}).get("ai_inference")
     detections = []
@@ -257,6 +235,86 @@ def _panel_content(machine, vm, cfg: dict):
     return _camera_frame(machine, vm, pipeline_id), state.hits, state
 
 
+class _ChannelPanelFeed:
+    """Adapter reading ``det_results`` and ``preview_frm`` channels for the desktop panel."""
+
+    def __init__(self, results_ch: Any, frame_ch: Optional[Any], machine: Any, cfg: dict) -> None:
+        if hasattr(results_ch, "bind_codec"):
+            from modules.zw_opencv_module.ipc_codec import DetectionCodec
+
+            results_ch.bind_codec(DetectionCodec())
+        self._results_ch = results_ch
+        self._frame_ch = frame_ch
+        self._machine = machine
+        self._cfg = cfg or {}
+        self._seen_seq = 0
+        self._seen_frame_seq = 0
+        self._results_gen = 0
+        self._last_payload: Any = None
+        self._last_frame: Any = None
+        self._frame_serial = 0
+        self._meta: dict[str, Any] = {
+            "labels": [],
+            "engine_id": "ai",
+            "active_model": "",
+            "pipeline_id": _default_pipeline_id(self._cfg),
+        }
+
+    def refresh(self) -> None:
+        snap = self._results_ch.read(self._seen_seq)
+        if snap is not None:
+            self._seen_seq = snap.seq
+            payload = snap.value
+            self._last_payload = payload
+            if getattr(payload, "fresh", False) or self._results_gen == 0:
+                self._results_gen += 1
+            self._frame_serial = int(getattr(payload, "frame_serial", self._frame_serial))
+            meta = (getattr(payload, "extra", None) or {}).get("_meta")
+            if isinstance(meta, dict):
+                self._meta.update(meta)
+        if self._frame_ch is not None:
+            f_out = self._frame_ch.read_frame(self._seen_frame_seq)
+            if f_out is not None:
+                fseq, fserial, frame = f_out
+                self._seen_frame_seq = fseq
+                self._frame_serial = fserial
+                self._last_frame = frame
+
+    def fingerprint(self) -> tuple:
+        self.refresh()
+        p = self._last_payload
+        alert = getattr(p, "error_code", "") if (p is not None and not getattr(p, "success", True)) else ""
+        ai_ok = bool(getattr(p, "ai_ok", False)) if p is not None else False
+        return (self._frame_serial, self._results_gen, alert, ai_ok)
+
+    def content(self):
+        from framework.ui import hud
+
+        p = self._last_payload
+        dets = getattr(p, "detections", ()) if (p is not None and getattr(p, "success", True)) else ()
+        error_code = getattr(p, "error_code", "") if (p is not None and not getattr(p, "success", True)) else ""
+        labels = self._meta.get("labels", [])
+        engine = str(self._meta.get("engine_id") or "ai")
+        model = str(self._meta.get("active_model") or "")
+        fps = float(getattr(p, "fps", 0.0)) if p is not None else 0.0
+        loaded = bool(getattr(p, "ai_ok", False)) if p is not None else False
+
+        frame = self._last_frame
+        if frame is None:
+            frame = _camera_frame(self._machine, None, str(self._meta.get("pipeline_id", "main")))
+
+        state = hud.HudState(
+            mode="DESKTOP",
+            link_ok=loaded,
+            found=bool(dets),
+            fps=fps,
+            line2=f"{engine} {model} | det {len(dets)}".strip(),
+            hits=_hits_of(dets, labels),
+            alert=error_code,
+        )
+        return frame, state.hits, state
+
+
 def _exit_check(machine, panel, stop_flag=None):
     """Stop the main loop when the platform, panel, or termination signal says so."""
     platform_check = getattr(machine, "exit_check", None)
@@ -276,21 +334,8 @@ def _exit_check(machine, panel, stop_flag=None):
     return check
 
 
-def _build_tick(manager, machine, cfg: dict = None, panel=None):
-    """Build a per-tick callback that pushes the newest frame and flushes sinks.
-
-    Args:
-        manager: ModuleManager owning the vision module.
-        machine: Assembled Machine; ``display`` may be None when headless.
-        cfg: Parsed config; ``display_show_interval_ms`` is the LCD present
-            interval, with absent or 0 meaning no throttle.
-        panel: The desktop panel, when the platform offers one.  It presents
-            the composed HUD itself, so the LCD sink stays out of the way.
-
-    The present cadence and overlay rebuild window share that key, so a slow
-    panel draws as often as it shows. With ``display_enabled: false`` the vision
-    side stops composing frames because nothing would consume them.
-    """
+def _build_tick(manager, machine, cfg: dict = None, panel=None, channels: Optional[dict] = None):
+    """Build a per-tick callback that pumps the desktop panel or local LCD sinks."""
     from framework.hal.interface.sink import SinkGroup
     from framework.hal.sink import MaixLcdSink
 
@@ -299,18 +344,39 @@ def _build_tick(manager, machine, cfg: dict = None, panel=None):
     sinks = SinkGroup()
     if panel is None and getattr(machine, "display", None) is not None:
         sinks.add(MaixLcdSink(machine.display, interval_ms=interval_ms))
-    # TODO(project): add more sinks / input sources here (CvWindowSink,
-    # JpegStreamSink, touchscreen -> CmdQueue).
 
     vm = _vision_manager_of(manager)
     if vm is not None:
-        # Panel renders its own window on the main loop; skip background HUD redraws.
         vm.set_render_enabled(bool(cfg.get("display_enabled", True)) and panel is None)
         vm.set_display_cadence_ms(interval_ms)
+
+    feed: Optional[_ChannelPanelFeed] = None
+    if panel is not None and channels and "det_results" in channels and vm is None:
+        feed = _ChannelPanelFeed(
+            channels["det_results"],
+            channels.get("preview_frm"),
+            machine,
+            cfg,
+        )
 
     def tick() -> None:
         if panel is not None:
             needs = getattr(panel, "needs_compose", None)
+            if feed is not None:
+                if callable(needs):
+                    key = feed.fingerprint()
+                    if needs(key):
+                        frame, hits, state = feed.content()
+                        panel.compose(frame, hits, state, state_key=key)
+                        panel.present()
+                else:
+                    feed.refresh()
+                    frame, hits, state = feed.content()
+                    panel.compose(frame, hits, state)
+                    panel.present()
+                panel.pump()
+                return
+
             if callable(needs):
                 key = _panel_fingerprint(machine, vm, cfg)
                 if needs(key):
@@ -323,6 +389,7 @@ def _build_tick(manager, machine, cfg: dict = None, panel=None):
                 panel.present()
             panel.pump()
             return
+
         composed = vm.get_composed() if vm else None
         if composed is not None:
             sinks.push(composed)
@@ -337,13 +404,14 @@ def main() -> None:
 
     import yaml
 
-    from framework.hal.machine import Machine, parse_process_config, resolve_runtime_mode
+    from framework.event_bus import EventBus
+    from framework.hal.machine import Machine
+    from framework.module_manager import ModuleManager
+    from framework.runtime import DomainContext, DomainSupervisor, build_runtime_plan
+    from utils.cpu_affinity import bind_cores
     from utils.debug_console import DebugConsole
     from utils.log_util import start_log_writer, stop_log_writer
 
-    # Config path: default to the workspace project_config.yaml; ZWULU_CONFIG
-    # can point elsewhere (e.g. configs/project_config.maixcam1.yaml) so
-    # switching platforms does not overwrite the workspace file.
     config_path = os.environ.get("ZWULU_CONFIG", "project_config.yaml")
     try:
         with open(config_path) as f:
@@ -351,14 +419,16 @@ def main() -> None:
     except Exception:
         cfg = {}
 
-    runtime_mode = resolve_runtime_mode(cfg)
-    proc_cfg = parse_process_config(cfg)
+    platform = str(cfg.get("platform", "maixcam2"))
+    display_remote = _has_desktop_panel(platform) and bool(cfg.get("display_enabled", True))
+    plan = build_runtime_plan(cfg, condition_flags={"display_remote": display_remote})
+    core_spec = plan.domains["core"]
 
     DebugConsole.set_global_enabled(cfg.get("debug_console_enabled", True))
     start_log_writer()
     _apply_observability(cfg)
 
-    raw_wdt_feed = _make_wdt_feed(cfg.get("platform", "maixcam2"))  # rule 1: watchdog first
+    raw_wdt_feed = _make_wdt_feed(platform)
     wdt_target = [raw_wdt_feed]
 
     def wdt_feed() -> None:
@@ -367,31 +437,17 @@ def main() -> None:
     wdt_feed.disable = getattr(raw_wdt_feed, "disable", lambda: None)  # type: ignore[attr-defined]
     wdt_feed()
 
-    role = "control" if runtime_mode == "process" else "all"
-    if runtime_mode == "process":
-        from framework.ipc import ProcessVisionProxy, cleanup_stale_shm
-        from utils.cpu_affinity import bind_cores
+    if core_spec.cores:
+        bind_cores(core_spec.cores, "domain:core")
 
-        cleanup_stale_shm()
-        machine = Machine.create(config_path, role=role)
-        bind_cores(proc_cfg.control_affinity, "control_process")
-    else:
-        machine = Machine.create(config_path, role=role)
-    wdt_feed()  # AI model load can take seconds
+    machine = Machine.create_for_domain(
+        config_path,
+        resources=core_spec.resources,
+        cfg=cfg,
+    )
+    wdt_feed()
 
-    # The desktop panel is a platform capability: the device has none and
-    # keeps its LCD path, the desktop opens a window with the same HUD.
-    panel = _panel_of(machine, cfg)
-
-    vision_proxy = None
-    if runtime_mode == "process":
-        vision_proxy = ProcessVisionProxy(
-            config_path=config_path,
-            cfg=cfg,
-            process_cfg=proc_cfg,
-            enable_frame_shm=(panel is not None),
-            wdt_feed=raw_wdt_feed,
-        )
+    panel = _panel_of(machine, cfg) if "display" in core_spec.resources else None
 
     stop_flag = [False]
     prev_sigterm = None
@@ -409,38 +465,62 @@ def main() -> None:
     except (ValueError, OSError, AttributeError):
         pass
 
-    from framework.event_bus import EventBus
-    from framework.module_manager import ModuleManager
-
     bus = EventBus()
 
     from app.coordinator import AppCoordinator
 
-    coordinator = AppCoordinator(bus)  # per-project logic slot (rule 2)
+    coordinator = AppCoordinator(bus)
     coordinator.set_sys_info(getattr(machine, "sys_info", None))
+
+    supervisor = DomainSupervisor(
+        plan,
+        config_path=config_path,
+        event_bus=bus,
+        wdt_feed=raw_wdt_feed,
+    )
+
+    loop_cfg = dict(cfg)
+    loop_cfg.setdefault("main_loop_delay_s", core_spec.tick_delay_s)
 
     manager = ModuleManager(
         machine,
         event_bus=bus,
         wdt_feed=wdt_feed,
         exit_check=_exit_check(machine, panel, stop_flag),
-        config=cfg,
-        vision_proxy=vision_proxy,
+        config=loop_cfg,
     )
-    # TODO(project): add modules per need ("zw_uart_module", "zw_wifi_stream").
+
     try:
-        manager.register_many(["zw_opencv_module", "zw_battery_module"])
+        supervisor.start_all(wdt_feed=raw_wdt_feed)
 
-        if vision_proxy is not None:
-            def _gated_wdt_feed() -> None:
-                if vision_proxy.is_healthy():
-                    raw_wdt_feed()
+        core_ctx = DomainContext(
+            domain_name="core",
+            machine=machine,
+            event_bus=bus,
+            config=cfg,
+            runtime=dict(core_spec.runtime),
+            channels=supervisor.core_channels,
+            wdt_feed=wdt_feed,
+        )
+        for desc in plan.modules_by_domain.get("core", []):
+            manager.load_runtime_module(desc, core_ctx)
 
-            wdt_target[0] = _gated_wdt_feed
+        def _gated_wdt_feed() -> None:
+            if supervisor.all_healthy():
+                raw_wdt_feed()
+
+        wdt_target[0] = _gated_wdt_feed
 
         manager.run_main_loop(
             coordinator=coordinator,
-            display_callback=_build_tick(manager, machine, cfg, panel),
+            tick_callback=lambda _coord: supervisor.poll(),
+            display_callback=_build_tick(
+                manager,
+                machine,
+                cfg,
+                panel,
+                channels=supervisor.core_channels,
+            ),
         )
     finally:
         if prev_sigterm is not None:
@@ -453,8 +533,7 @@ def main() -> None:
                 signal.signal(signal.SIGINT, prev_sigint)
             except (ValueError, OSError):
                 pass
-        if vision_proxy is not None:
-            vision_proxy.stop()
+        supervisor.stop_all()
         if panel is not None:
             panel.close()
         stop_log_writer()

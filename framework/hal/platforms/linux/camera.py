@@ -105,7 +105,8 @@ class LinuxCamera:
     def _subprocess_warmup(self, timeout: float) -> bool:
         script = Path(__file__).parent / "camera_warmup.py"
         proc = None
-        old_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        in_main = threading.current_thread() is threading.main_thread()
+        old_handler = signal.signal(signal.SIGINT, signal.SIG_IGN) if in_main else None
         try:
             proc = subprocess.Popen(
                 [sys.executable, str(script), str(self._source)],
@@ -138,7 +139,8 @@ class LinuxCamera:
                     log_print(f"[ERROR] [Camera:{self._camera_id}] warmup subprocess did not die after kill")
             return False
         finally:
-            signal.signal(signal.SIGINT, old_handler)
+            if in_main and old_handler is not None:
+                signal.signal(signal.SIGINT, old_handler)
 
     def _open_once_direct(self, timeout: float):
         # Known limitation: on timeout the worker daemon thread may remain
