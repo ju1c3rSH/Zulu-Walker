@@ -39,23 +39,6 @@ def _fmt_tag(img) -> str:
         return "?"
 
 
-def _log_attempts(n: int) -> None:
-    """Report how many construction levels were actually attempted.
-
-    Use log_print rather than logger: the bench reads stdout, while
-    basicConfig sends all logger output to logs/app.log, invisible on the
-    console. A normal path attempts exactly once; more than one means a
-    fallback was wasted. If an earlier failure was a generic Exception raised
-    after sensor/ISP initialization had partly run, retrying repeats that
-    expensive initialization.
-    """
-    if n <= 1:
-        return
-    from utils.log_util import log_print
-    log_print(f"[CAM1] camera.attempts={n}  <-- 降级重试，前面的构造被丢弃"
-              f"（若 sensor_cfg.ini 打印了多组，说明初始化真做了多遍）")
-
-
 class MaixCam1Camera:
     """Camera for MaixCAM / MaixCAM-Pro (CVI cv181x platform).
 
@@ -95,6 +78,7 @@ class MaixCam1Camera:
         self._cam: Optional[maix.camera.Camera] = None
         self._last_raw: Optional[maix.image.Image] = None
         self._last_frame: Optional[np.ndarray] = None
+        self._frame_serial: int = 0
         # Per-frame timings in ms: read = camera capture, convert = image2cv
         # conversion to BGR numpy. Keeping them separate distinguishes causes
         # that total time hides: on the bench read is ~0 ms (frames always
@@ -107,6 +91,9 @@ class MaixCam1Camera:
         #     last_raw directly; this numpy array only serves the cv2 fallback
         #     and the tuning page).
         self.stage_ms: dict = {"read": 0.0, "convert": 0.0}
+        self._lazy_convert: bool = False
+        self._conv_fmt: Optional[str] = None
+        self._conv_fmt_ts: float = 0.0
         # Whether nonblocking reads are available: older CAM1 firmware may
         # reject the block kwarg. Probe once and cache the result; read_raw
         # then chooses nonblocking (preserving stalled-frame detection) or
@@ -120,149 +107,21 @@ class MaixCam1Camera:
     # ------------------------------------------------------------------ #
 
     def _open(self, source, width, height, fps, buff_num):
-        """Try camera constructors from richest to simplest; return on first success.
-
-        CAM1's official example is ``camera.Camera(640, 480)`` (positional,
-        no buff_num), and support for ``device=``/``buff_num=``/``open=``
-        varies by firmware. Rather than assume a version, fall back to the
-        smallest usable signature.
-
-        Falling back drops parameters: at levels 3/4, fps and buff_num are
-        never passed. Per docs/doc/zh/vision/camera.md:163, MaixPy sets 80 fps
-        for resolutions <=1280x720, so project_config's ``fps: 60`` is silently
-        ignored and the camera runs at 80 fps. Log the level reached and any
-        dropped parameters at each success, otherwise the bench cannot tell
-        the real state.
-
-        Time each attempt separately: camera open is the most expensive boot
-        step, and fallback can construct repeatedly. If level 1 raises a
-        generic Exception instead of TypeError, the handler only warns and
-        tries level 2, repeating sensor/ISP initialization. Per-level timing
-        plus a total attempt count make the number of opens visible; it should
-        normally be exactly one.
-        """
+        """Open ``maix.camera.Camera`` with explicit parameters."""
         device = str(source) if source is not None else None
-        attempts = 0
-        from utils.log_util import log_print
-
-        # On fallback, only drop keywords; never guess positional argument
-        # order. docs/doc/zh/vision/camera.md verifies at most three
-        # positional args (640,480) / (640,480,FORMAT); device/fps/buff_num/
-        # open always appear as keywords. Passing six positional args when the
-        # real signature is (w,h,format,buff_num,fps,..) would silently swap
-        # buff_num and fps: no error, entirely wrong behavior.
-
-        def _level1():
-            return maix.camera.Camera(
-                width=width,
-                height=height,
-                format=maix.image.Format.FMT_RGB888,
-                device=device,
-                fps=fps,
-                buff_num=buff_num,
-                open=True,
-            )
-
-        def _level2():
-            return maix.camera.Camera(
-                width=width,
-                height=height,
-                format=maix.image.Format.FMT_RGB888,
-                device=device,
-                fps=fps,
-                buff_num=buff_num,
-            )
-
-        # 1) All kwargs (new firmware): on success every parameter takes effect.
-        attempts += 1
         try:
-            with boot_stage("cam.open:L1(full-kwargs)"):
-                cam = _level1()
-            # Use warning rather than info: basicConfig pins the root logger
-            # at WARNING, and the bench relies on this line to see which level
-            # was reached (info would not be printed).
-            logger.warning("[CAM1] camera open level=1 (full kwargs, fps=%s buff_num=%s)",
-                        fps, buff_num)
-            log_print(f"[CAM1] camera open level=1 fps={fps} buff_num={buff_num}")
-            _log_attempts(attempts)
-            return cam
-        except TypeError:
-            pass
+            with boot_stage("cam.open"):
+                return maix.camera.Camera(
+                    width=width,
+                    height=height,
+                    format=maix.image.Format.FMT_RGB888,
+                    device=device,
+                    fps=fps,
+                    buff_num=buff_num,
+                    open=True,
+                )
         except Exception as e:
-            # A non-TypeError failure does not mean the firmware rejects this
-            # signature. The bench once saw ``RuntimeError: sensor timeout``,
-            # a transient power-up issue rather than a missing capability.
-            # Falling back directly lands on the positional L3 signature,
-            # silently dropping fps/buff_num and leaving latency and buffer
-            # depth uncontrolled. Retry L1 unchanged first; fall back only if
-            # that also fails.
-            logger.warning("Camera open(level1 full kwargs) failed: %s; 原样重试一次", e)
-            log_print(f"[CAM1] camera L1 构造失败({type(e).__name__}: {e}), "
-                      f"原样重试一次（避免降级丢掉 fps/buff_num）")
-            try:
-                time.sleep(0.3)
-                with boot_stage("cam.open:L1-retry(full-kwargs)"):
-                    cam = _level1()
-                logger.warning("[CAM1] camera open level=1 (retry ok, fps=%s buff_num=%s)",
-                               fps, buff_num)
-                log_print(f"[CAM1] camera open level=1（重试成功）"
-                          f"fps={fps} buff_num={buff_num}")
-                _log_attempts(attempts)
-                return cam
-            except TypeError:
-                pass
-            except Exception as e2:
-                logger.warning("Camera open(level1 retry) failed: %s", e2)
-                log_print(f"[CAM1] camera L1 重试仍失败({type(e2).__name__}: {e2}) -> 降级")
-
-        # 2) Drop open=.
-        attempts += 1
-        try:
-            with boot_stage("cam.open:L2(no-open)"):
-                cam = _level2()
-            logger.warning("[CAM1] camera open level=2 (no open=, fps=%s buff_num=%s)",
-                        fps, buff_num)
-            log_print(f"[CAM1] camera open level=2 fps={fps} buff_num={buff_num}")
-            _log_attempts(attempts)
-            return cam
-        except TypeError:
-            pass
-        except Exception as e:
-            logger.warning("Camera open(level2 no-open) failed: %s", e)
-
-        # 3) Official positional signature (w, h, format): fps/buff_num dropped.
-        attempts += 1
-        try:
-            with boot_stage("cam.open:L3(positional)"):
-                cam = maix.camera.Camera(width, height, maix.image.Format.FMT_RGB888)
-            logger.warning("[CAM1] camera open DEGRADED level=3: fps=%s buff_num=%s "
-                           "未生效（MaixPy 对 <=1280x720 默认 80fps），实际帧率以实测为准",
-                           fps, buff_num)
-            log_print(f"[CAM1] camera 降级到 level=3(位置参数): fps={fps} "
-                      f"buff_num={buff_num} **未生效**, 实际帧率以实测为准")
-            _log_attempts(attempts)
-            return cam
-        except TypeError:
-            pass
-        except Exception as e:
-            logger.warning("Camera open(level3 positional) failed: %s", e)
-
-        # 4) Minimal signature (w, h): same as above, fps/buff_num all dropped.
-        attempts += 1
-        try:
-            with boot_stage("cam.open:L4(minimal)"):
-                cam = maix.camera.Camera(width, height)
-            logger.warning("[CAM1] camera open DEGRADED level=4: fps=%s buff_num=%s "
-                           "未生效（MaixPy 对 <=1280x720 默认 80fps），实际帧率以实测为准",
-                           fps, buff_num)
-            log_print(f"[CAM1] camera 降级到 level=4(最小签名): fps={fps} "
-                      f"buff_num={buff_num} **未生效**, 实际帧率以实测为准")
-            _log_attempts(attempts)
-            return cam
-        except Exception as e:
-            logger.error("Camera open(level4 minimal) failed: %s", e)
-            log_print(f"[CAM1] camera 四级构造全部失败: {type(e).__name__}: {e}")
-            _log_attempts(attempts)
+            logger.error("Camera open failed: %s", e)
             return None
 
     # ------------------------------------------------------------------ #
@@ -279,7 +138,8 @@ class MaixCam1Camera:
             return 0.0
         try:
             return self._cam.fps()
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera fps() failed: %s", e)
             return 0.0
 
     @property
@@ -288,7 +148,8 @@ class MaixCam1Camera:
             return 0
         try:
             return self._cam.width()
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera width() failed: %s", e)
             return 0
 
     @property
@@ -297,7 +158,8 @@ class MaixCam1Camera:
             return 0
         try:
             return self._cam.height()
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera height() failed: %s", e)
             return 0
 
     @property
@@ -318,7 +180,8 @@ class MaixCam1Camera:
             return False
         try:
             return self._cam.is_opened()
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera is_opened() failed: %s", e)
             return False
 
     @property
@@ -395,7 +258,8 @@ class MaixCam1Camera:
         if raw is None:
             return None
         self._last_raw = raw
-        if self.__dict__.get("_lazy_convert", False):
+        self._frame_serial += 1
+        if self._lazy_convert:
             return self._ingest_lazy(raw)
         _t0 = time.perf_counter()
         np_rgb = maix.image.image2cv(raw, ensure_bgr=False, copy=True)
@@ -446,19 +310,8 @@ class MaixCam1Camera:
         self._lazy_convert = bool(enabled)
 
     def _mark_stage(self, key: str, t0: float) -> None:
-        """Record one stage duration in milliseconds.
-
-        If the container is missing, create it lazily in the instance dict
-        (``self.__dict__``) rather than as a class attribute: a mutable class
-        default would be shared by all instances, and one instance writing to
-        it would corrupt another, a bug that is hard to trace on the bench.
-        Using ``__dict__.get`` avoids sharing and also lets instances built
-        without __init__ (test stubs) work without gaining an extra field.
-        """
-        st = self.__dict__.get("stage_ms")
-        if st is None:
-            st = self.__dict__["stage_ms"] = {"read": 0.0, "convert": 0.0}
-        st[key] = (time.perf_counter() - t0) * 1000.0
+        """Record one stage duration in milliseconds."""
+        self.stage_ms[key] = (time.perf_counter() - t0) * 1000.0
 
     def _note_conv(self, t0: float, raw=None) -> None:
         """``[PERF] conv`` probe: per-frame image2cv cost plus source format.
@@ -469,13 +322,10 @@ class MaixCam1Camera:
         if not perf_detail_enabled():
             return
         now = time.monotonic()
-        tag = self.__dict__.get("_conv_fmt")
-        if tag is None or now - self.__dict__.get("_conv_fmt_ts", 0.0) >= 1.0:
-            tag = _fmt_tag(raw if raw is not None
-                           else self.__dict__.get("_last_raw"))
-            self.__dict__["_conv_fmt"] = tag
-            self.__dict__["_conv_fmt_ts"] = now
-        perf_note("conv", (time.perf_counter() - t0) * 1000.0, f"src={tag} out=BGR")
+        if self._conv_fmt is None or now - self._conv_fmt_ts >= 1.0:
+            self._conv_fmt = _fmt_tag(raw if raw is not None else self._last_raw)
+            self._conv_fmt_ts = now
+        perf_note("conv", (time.perf_counter() - t0) * 1000.0, f"src={self._conv_fmt} out=BGR")
 
     def read_raw(self) -> Optional[np.ndarray]:
         """Read a frame for the main pipeline; nonblocking, empty = None (stall).
@@ -516,6 +366,11 @@ class MaixCam1Camera:
     def raw_camera(self):
         return self._cam
 
+    @property
+    def frame_serial(self) -> int:
+        """Monotonic count of fresh captured frames (0 before any frame)."""
+        return self._frame_serial
+
     # ------------------------------------------------------------------ #
     #  Exposure / gain
     # ------------------------------------------------------------------ #
@@ -542,15 +397,16 @@ class MaixCam1Camera:
                 return True
             else:
                 return False
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera set(%s, %s) failed: %s", prop_id, value, e)
             return False
 
     def release(self) -> None:
         if self._cam is not None:
             try:
                 self._cam.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Camera release close failed: %s", e)
             self._cam = None
         # Clear frame caches too: _last_raw holds an Image reference from the
         # closed camera, and leaving it lets the display keep drawing the HUD

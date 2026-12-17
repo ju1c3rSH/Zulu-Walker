@@ -163,7 +163,7 @@ def test_the_app_reports_the_ai_fault_in_the_alert_bar():
     class _Ai:
         loaded = False
         labels = ["ball"]
-        _engine_id = "onnxruntime"
+        engine_id = "onnxruntime"
         active_model = "yolo11n"
 
     class _Machine:
@@ -255,3 +255,108 @@ def test_the_panel_draws_the_frame_it_was_given():
 
     # Below the header bar the picture is visible.
     assert buf[300, 320].tolist() == [7, 8, 9]
+
+
+def test_panel_needs_compose_gates_unchanged_state_and_bypasses_on_press():
+    panel = DesktopPanel(
+        width=PANEL_W, height=PANEL_H, headless=True, interval_ms=50.0,
+    )
+    frame = _frame(PANEL_W, PANEL_H)
+    key1 = (1, 1, "", True)
+
+    assert panel.needs_compose(key1, now=1.000) is True
+    panel.compose(frame, [], hud.HudState(), state_key=key1)
+
+    # Identical state is skipped even well after interval_ms.
+    assert panel.needs_compose(key1, now=2.000) is False
+
+    # Changed state inside interval_ms is throttled.
+    key2 = (2, 1, "", True)
+    assert panel.needs_compose(key2, now=1.010) is False
+
+    # Button press changes _pressed, bypassing interval_ms immediately.
+    button = default_buttons(PANEL_W, PANEL_H)[0]
+    panel.handle_command(Cmd("UI_PRESS", {"x": button.rect.x + 4, "y": button.rect.y + 4}))
+    assert panel.needs_compose(key1, now=1.010) is True
+
+
+def test_build_tick_disables_vm_render_and_skips_redundant_panel_compose():
+    from app.main import _build_tick
+
+    frame = _frame(PANEL_W, PANEL_H)
+    panel = DesktopPanel(
+        width=PANEL_W, height=PANEL_H, headless=True, interval_ms=0,
+    )
+    compose_calls = 0
+    pump_calls = 0
+    orig_compose = panel.compose
+    orig_pump = panel.pump
+
+    def _counting_compose(*args, **kwargs):
+        nonlocal compose_calls
+        compose_calls += 1
+        return orig_compose(*args, **kwargs)
+
+    def _counting_pump():
+        nonlocal pump_calls
+        pump_calls += 1
+        return orig_pump()
+
+    panel.compose = _counting_compose
+    panel.pump = _counting_pump
+
+    class _Camera:
+        last_frame = frame
+        frame_serial = 1
+
+    class _Pipe:
+        camera = _Camera()
+        last_results = {}
+
+    class _Vm:
+        results_gen = 1
+        render_enabled = None
+
+        def set_render_enabled(self, v):
+            self.render_enabled = v
+
+        def set_display_cadence_ms(self, v):
+            pass
+
+        def get_pipeline(self, pid):
+            return _Pipe()
+
+        def get_all_results(self):
+            return {"main": {}}
+
+        def get_pipeline_fps(self, pid):
+            return 30.0
+
+    vm = _Vm()
+
+    class _Mod:
+        @staticmethod
+        def get_vision_manager():
+            return vm
+
+    class _Manager:
+        modules = {"zw_opencv_module": _Mod()}
+
+    class _Machine:
+        ai = None
+        camera_hub = None
+        display = None
+
+    tick = _build_tick(_Manager(), _Machine(), {}, panel=panel)
+    assert vm.render_enabled is False
+
+    tick()
+    tick()
+    tick()
+    assert compose_calls == 1
+    assert pump_calls == 3
+
+    _Pipe.camera.frame_serial = 2
+    tick()
+    assert compose_calls == 2
+    assert pump_calls == 4

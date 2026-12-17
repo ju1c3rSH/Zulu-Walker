@@ -44,6 +44,15 @@ files:
   - framework\event_bus.py
   - framework\log.py
   - framework\module_manager.py
+  - framework\runtime\__init__.py
+  - framework\runtime\channels.py
+  - framework\runtime\config.py
+  - framework\runtime\descriptor.py
+  - framework\runtime\loader.py
+  - framework\runtime\resources.py
+  - framework\runtime\spec.py
+  - framework\runtime\supervisor.py
+  - framework\runtime\worker.py
   - framework\slot.py
   - framework\ui_state.py
   - framework\state_machine\__init__.py
@@ -79,8 +88,14 @@ files:
   - framework\hal\interface\frame.py
   - framework\hal\interface\sink.py
   - framework\hal\interface\uart.py
+  - framework\hal\interface\vision.py
   - framework\hal\interface\watchdog.py
   - framework\hal\interface\sysinfo.py
+  - framework\ipc\__init__.py
+  - framework\ipc\codec.py
+  - framework\ipc\pipe_channels.py
+  - framework\ipc\shm_slot.py
+  - framework\ipc\vision_channel.py
   - framework\hal\platforms\frame_spec.py
   - framework\hal\platforms\maix_canvas.py
   - framework\hal\platforms\maixcam2\__init__.py
@@ -97,6 +112,15 @@ files:
   - framework\hal\platforms\mock\camera.py
   - framework\hal\platforms\mock\display.py
   - framework\hal\platforms\mock\uart.py
+  - framework\ai\__init__.py
+  - framework\ai\compat.py
+  - framework\ai\config.py
+  - framework\ai\manager.py
+  - framework\ai\tasks.py
+  - framework\ai\types.py
+  - framework\ai\backends\__init__.py
+  - framework\ai\backends\maix_nn.py
+  - framework\ai\backends\tensor.py
   - framework\inference\__init__.py
   - framework\inference\contract.py
   - framework\inference\facade.py
@@ -110,7 +134,12 @@ files:
   - framework\inference\wrappers\__init__.py
   - framework\inference\wrappers\vision_det.py
   - modules\zw_battery_module\__init__.py
+  - modules\zw_battery_module\module.py
+  - modules\zw_battery_module\module.yaml
   - modules\zw_opencv_module\__init__.py
+  - modules\zw_opencv_module\ipc_codec.py
+  - modules\zw_opencv_module\module.py
+  - modules\zw_opencv_module\module.yaml
   - modules\zw_opencv_module\config\camera_config.yaml
   - modules\zw_opencv_module\config\vision_config.yaml
   - modules\zw_opencv_module\models\__init__.py

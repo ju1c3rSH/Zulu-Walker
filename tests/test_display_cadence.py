@@ -23,6 +23,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
+    import maix  # noqa: F401
     from framework.hal.platforms.maixcam2 import sink as sink_mod
     from framework.hal.platforms.maixcam2.sink import MaixLcdSink
 

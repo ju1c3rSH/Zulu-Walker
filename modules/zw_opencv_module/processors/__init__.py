@@ -1,20 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Expose the processor registry and its opt-in activation helper.
-
-Only AIInferenceProcessor is registered by default. LineFollowProcessor stays
-inactive until enable_optional imports it; it is absent from device packages
-unless the packaging manifest includes it.
-
-Enabling is explicit (see the "enabling a detector" section of
-docs/architecture/framework-guide.md):
-
-    from modules.zw_opencv_module.processors import enable_optional
-
-    enable_optional(["LineFollowProcessor"])   # before pipelines start
-
-Importing a processor module runs its @register_processor decorator, which
-transitively imports the matching detector package.
-"""
+"""Processor registry and opt-in activation (``enable_optional``)."""
 from __future__ import annotations
 
 import importlib

@@ -43,7 +43,8 @@ class MaixCam2Uart:
         try:
             n = self._uart.available(timeout=0)
             return max(n, 0)
-        except Exception:
+        except Exception as e:
+            logger.warning("UART in_waiting failed: %s", e)
             return 0
 
     @property
@@ -60,7 +61,8 @@ class MaixCam2Uart:
                 self._uart = _maix_uart.UART(port=self._port, baudrate=self._baudrate)
                 self._connected = True
                 return True
-            except Exception:
+            except Exception as e:
+                logger.warning("UART connect failed: %s", e)
                 return False
         return False
 
@@ -69,8 +71,8 @@ class MaixCam2Uart:
         if self._uart is not None:
             try:
                 self._uart.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("UART close failed: %s", e)
 
     def send(self, data: bytes) -> int:
         if not self._connected or self._uart is None:
@@ -78,7 +80,8 @@ class MaixCam2Uart:
         try:
             n = self._uart.write(data)
             return max(n, 0)
-        except Exception:
+        except Exception as e:
+            logger.warning("UART send failed: %s", e)
             return 0
 
     def receive(self, size: int = 1) -> Optional[bytes]:
@@ -87,7 +90,8 @@ class MaixCam2Uart:
         try:
             data = self._uart.read(len=size, timeout=0)
             return bytes(data) if data else None
-        except Exception:
+        except Exception as e:
+            logger.warning("UART receive failed: %s", e)
             return None
 
     def receive_all(self) -> Optional[bytes]:
@@ -96,7 +100,8 @@ class MaixCam2Uart:
         try:
             data = self._uart.read(len=-1, timeout=0)
             return bytes(data) if data else None
-        except Exception:
+        except Exception as e:
+            logger.warning("UART receive_all failed: %s", e)
             return None
 
     def start_receiver(self, callback: Callable[[bytes], None]) -> None:
@@ -109,17 +114,17 @@ class MaixCam2Uart:
                 try:
                     self._receiver_callback(bytes(data))
                 except Exception:
-                    pass
+                    logger.exception("UART receiver callback error")
 
         try:
             self._uart.set_received_callback(_wrapped)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("set_received_callback failed: %s", e)
 
     def stop_receiver(self) -> None:
         self._receiver_callback = None
         if self._uart is not None:
             try:
                 self._uart.set_received_callback(None)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("stop_receiver failed: %s", e)

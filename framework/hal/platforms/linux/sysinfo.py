@@ -1,4 +1,4 @@
-"""Desktop memory stats from /proc/meminfo (ARCH-07 capability)."""
+"""Desktop memory stats from /proc/meminfo."""
 
 from __future__ import annotations
 

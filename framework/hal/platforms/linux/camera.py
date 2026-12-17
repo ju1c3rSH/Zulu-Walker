@@ -49,6 +49,7 @@ class LinuxCamera:
         # (the desktop panel) reads it here; the queue stays the single
         # owner of the frames the pipeline processes.
         self._last_frame: Optional[np.ndarray] = None
+        self._frame_serial: int = 0
 
         self._cap: Optional[cv2.VideoCapture] = None
         self._actual_fps = fps
@@ -104,7 +105,8 @@ class LinuxCamera:
     def _subprocess_warmup(self, timeout: float) -> bool:
         script = Path(__file__).parent / "camera_warmup.py"
         proc = None
-        old_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        in_main = threading.current_thread() is threading.main_thread()
+        old_handler = signal.signal(signal.SIGINT, signal.SIG_IGN) if in_main else None
         try:
             proc = subprocess.Popen(
                 [sys.executable, str(script), str(self._source)],
@@ -137,7 +139,8 @@ class LinuxCamera:
                     log_print(f"[ERROR] [Camera:{self._camera_id}] warmup subprocess did not die after kill")
             return False
         finally:
-            signal.signal(signal.SIGINT, old_handler)
+            if in_main and old_handler is not None:
+                signal.signal(signal.SIGINT, old_handler)
 
     def _open_once_direct(self, timeout: float):
         # Known limitation: on timeout the worker daemon thread may remain
@@ -246,7 +249,6 @@ class LinuxCamera:
             )
 
     def _capture_loop(self) -> None:
-        self._bind_capture_cores()
         while self._running:
             if self._cap is None:
                 time.sleep(0.01)
@@ -260,6 +262,7 @@ class LinuxCamera:
                 # The reference, not a copy: OpenCV hands out a fresh buffer
                 # per read, so nobody mutates this one afterwards.
                 self._last_frame = frame
+                self._frame_serial += 1
                 try:
                     self._frame_queue.put_nowait(frame)
                 except queue.Full:
@@ -310,13 +313,6 @@ class LinuxCamera:
                 self._reconnect_attempt += 1
                 log_print(f"[ERROR] [Camera:{self._camera_id}] reconnect failed: {type(e).__name__}: {e}")
 
-    def _bind_capture_cores(self) -> None:
-        try:
-            from utils.cpu_affinity import bind_current_thread
-            bind_current_thread("camera_capture")
-        except ImportError:
-            pass
-
     def read(self) -> Optional[np.ndarray]:
         try:
             return self._frame_queue.get_nowait()
@@ -343,6 +339,11 @@ class LinuxCamera:
         inference pipeline.
         """
         return self._last_frame
+
+    @property
+    def frame_serial(self) -> int:
+        """Monotonic count of captured frames (0 before any frame)."""
+        return self._frame_serial
 
     def set(self, prop_id: int, value) -> bool:
         if self._cap is None:

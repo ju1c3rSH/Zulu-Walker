@@ -17,10 +17,10 @@ Coordinate and unit conventions used by `Detection` and friends:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import TYPE_CHECKING, Callable, Optional, Protocol, TypedDict, Unpack, runtime_checkable
 
-
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 # Detection filter thresholds, in source frame pixels.  They are
 # absolute pixels and must be re-tuned whenever the frame resolution
@@ -39,8 +39,11 @@ E_OUTPUT_LAYOUT_MISMATCH = "E_OUTPUT_LAYOUT_MISMATCH"
 E_INFER_FAILED = "E_INFER_FAILED"
 E_INVALID_INPUT = "E_INVALID_INPUT"
 E_ENGINE_UNAVAILABLE = "E_ENGINE_UNAVAILABLE"
+E_BACKEND_UNAVAILABLE = "E_BACKEND_UNAVAILABLE"
 E_CONTRACT_MISSING = "E_CONTRACT_MISSING"
 E_DIALECT_UNSUPPORTED = "E_DIALECT_UNSUPPORTED"
+E_TASK_UNSUPPORTED = "E_TASK_UNSUPPORTED"
+E_MODEL_CONFLICT = "E_MODEL_CONFLICT"
 E_SWITCH_TIMEOUT = "E_SWITCH_TIMEOUT"
 
 
@@ -99,6 +102,19 @@ class ManifestError(AIError):
         super().__init__(message, code)
 
 
+class TaskUnsupportedError(ModelConfigError):
+    """The active model does not satisfy the requested task protocol."""
+
+    code = E_TASK_UNSUPPORTED
+
+
+class SwitchTimeoutError(AIError):
+    """Switching or unloading timed out waiting for in-flight inference."""
+
+    def __init__(self, message: str = "", code: str = E_SWITCH_TIMEOUT) -> None:
+        super().__init__(message, code or E_SWITCH_TIMEOUT)
+
+
 class DetectKwargs(TypedDict, total=False):
     conf_th: float
     iou_th: float
@@ -108,7 +124,7 @@ class ClassifyKwargs(TypedDict, total=False):
     top_k: int
 
 
-@dataclass
+@dataclass(slots=True)
 class Keypoint:
     x: float
     y: float
@@ -118,14 +134,14 @@ class Keypoint:
     name: str = ""
 
 
-@dataclass
+@dataclass(slots=True)
 class MaskStats:
     center_x: float = 0.0
     center_y: float = 0.0
     area_px: int = 0
 
 
-@dataclass
+@dataclass(slots=True)
 class SegmentResult:
     class_id: int
     center_x: float
@@ -139,7 +155,7 @@ class SegmentResult:
     detection: Detection = field(default=None)  # type: ignore[assignment]
 
 
-@dataclass
+@dataclass(slots=True)
 class Detection:
     x: int
     y: int

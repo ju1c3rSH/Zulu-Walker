@@ -48,6 +48,7 @@ class MaixCam2Camera:
         self._opened = False
         self._cam: Optional[maix.camera.Camera] = None
         self._last_raw: Optional[maix.image.Image] = None
+        self._last_rgb: Optional[np.ndarray] = None
         self._last_frame: Optional[np.ndarray] = None
         self._last_exposure: Optional[int] = None
         self._last_gain: Optional[int] = None
@@ -185,6 +186,11 @@ class MaixCam2Camera:
         return self._last_raw
 
     @property
+    def last_rgb(self) -> Optional[np.ndarray]:
+        """The most recent zero-copy contiguous RGB888 ndarray view."""
+        return self._last_rgb
+
+    @property
     def last_frame(self) -> Optional[np.ndarray]:
         """The most recent BGR ndarray frame (cached by read_raw)."""
         return self._last_frame
@@ -224,7 +230,9 @@ class MaixCam2Camera:
                 self._check_stall()
                 return None
             self._last_raw = img
-            result = maix.image.image2cv(img, ensure_bgr=False, copy=False)[:, :, ::-1]
+            np_img = maix.image.image2cv(img, ensure_bgr=False, copy=False)
+            self._last_rgb = np_img
+            result = np_img[:, :, ::-1]
             self._last_frame = result
             self._frame_serial += 1
             self._note_success()
@@ -246,6 +254,7 @@ class MaixCam2Camera:
                 # path uses last_raw directly; the ndarray is consumed on
                 # demand (e.g. AEC every N frames).
                 np_img = maix.image.image2cv(raw, ensure_bgr=False, copy=False)
+                self._last_rgb = np_img
                 self._last_frame = np_img[:, :, ::-1]
                 self._frame_serial += 1
                 self._note_success()
@@ -278,7 +287,8 @@ class MaixCam2Camera:
             self._cam.gain(int(val))
             self._last_gain = int(val)
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera set_gain(%s) failed: %s", val, e)
             return False
 
     def set_exposure(self, val: int) -> bool:
@@ -288,7 +298,8 @@ class MaixCam2Camera:
             self._cam.exposure(int(val))
             self._last_exposure = int(val)
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera set_exposure(%s) failed: %s", val, e)
             return False
 
     def set(self, prop_id: int, value: int) -> bool:
@@ -309,14 +320,15 @@ class MaixCam2Camera:
                 return self.set_gain(value)
             else:
                 return False
-        except Exception:
+        except Exception as e:
+            logger.warning("Camera set(%s, %s) failed: %s", prop_id, value, e)
             return False
 
     def release(self) -> None:
         if self._cam is not None:
             try:
                 self._cam.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Camera release close failed: %s", e)
             self._cam = None
         self._opened = False

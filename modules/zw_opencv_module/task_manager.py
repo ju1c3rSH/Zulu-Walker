@@ -129,7 +129,7 @@ class TaskManager:
             if not task.enabled:
                 continue
 
-            task_context = {**context, **task_results}
+            task_context = {**context, **task_results} if task_results else context
 
             profiler.start(f"task_{task.name}_process")
             result = task.execute(frame, task_context)

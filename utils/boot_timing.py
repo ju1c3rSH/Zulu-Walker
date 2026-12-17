@@ -17,12 +17,7 @@ from __future__ import annotations
 import time
 from typing import Optional
 
-try:
-    from utils.log_util import log_print
-except Exception:  # pragma: no cover - log_util unavailable at import time
-    def log_print(msg: str = "") -> None:  # type: ignore
-        pass
-
+from utils.log_util import log_print
 from utils.thread_cpu import thread_cpu  # re-export for existing import sites
 
 _STAGE_SLOW_MS = 200.0
@@ -39,32 +34,18 @@ class BootTimer:
         self._rows = []
 
     def mark(self, stage: str, since_start: bool = False) -> float:
-        """Record one stage and return its elapsed milliseconds.
-
-        Args:
-            stage: Label for this stage.
-            since_start: Report since-start instead of since-previous (totals).
-
-        Return:
-            Elapsed milliseconds, or 0.0 when disabled or on clock anomaly.
-
-        Context:
-            Non-monotonic readings clamped to zero; never raises.
-        """
+        """Record one stage and return elapsed milliseconds (since-previous or since-start)."""
         if not self._enabled:
             return 0.0
-        try:
-            now = time.monotonic()
-            delta_ms = max(0.0, (now - self._prev) * 1000.0)
-            start_ms = max(0.0, (now - self._t0) * 1000.0)
-            self._prev = now
-            self._rows.append((stage, delta_ms))
-            shown = start_ms if since_start else delta_ms
-            slow = "  <-- SLOW" if shown >= _STAGE_SLOW_MS else ""
-            log_print(f"[BOOT] {self._name} {stage}: {shown:.0f}ms{slow}")
-            return shown
-        except Exception:
-            return 0.0
+        now = time.monotonic()
+        delta_ms = max(0.0, (now - self._prev) * 1000.0)
+        start_ms = max(0.0, (now - self._t0) * 1000.0)
+        self._prev = now
+        self._rows.append((stage, delta_ms))
+        shown = start_ms if since_start else delta_ms
+        slow = "  <-- SLOW" if shown >= _STAGE_SLOW_MS else ""
+        log_print(f"[BOOT] {self._name} {stage}: {shown:.0f}ms{slow}")
+        return shown
 
     def summary(self, stage: str = "TOTAL", since_start: bool = True) -> float:
         """Close out the boot path with a total; call once at the end."""
@@ -73,10 +54,7 @@ class BootTimer:
     @property
     def elapsed_ms(self) -> float:
         """Milliseconds since this timer was created."""
-        try:
-            return max(0.0, (time.monotonic() - self._t0) * 1000.0)
-        except Exception:
-            return 0.0
+        return max(0.0, (time.monotonic() - self._t0) * 1000.0)
 
     @property
     def rows(self):

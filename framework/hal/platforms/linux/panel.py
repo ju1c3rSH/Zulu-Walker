@@ -1,29 +1,11 @@
-"""The desktop panel: the camera frame under the device HUD, in a cv2 window.
+"""Desktop panel combining the camera frame, desktop HUD, and mouse input in a cv2 window.
 
-The panel is the desktop end of the runtime UI.  The semantic layer
-(framework.ui) decides what is on it, this module draws it and owns the
-window, so the same HUD runs on the device LCD and on the desktop.
-
-Three facts shape the implementation:
-
-* the panel is the only surface the user ever sees, so the frame is
-  letterboxed into the panel and the detection boxes are mapped along with
-  it - the boxes are therefore drawn by the HUD in panel pixels, not by the
-  frame itself, and the glyphs are rendered once at the size they are shown.
-* the window owns the keyboard, the mouse and the close request, so one
-  object owns all three (CvWindow) and the exit signal is a flag, never the
-  return value of a show() call.
-* the frame the panel shows comes from the camera's newest capture, not from
-  the inference queue: a display that steals frames would starve the
-  detector.
-
-The module lives under hal/platforms because it is the only place allowed to
-speak to OpenCV; everything it draws is described by the platform-neutral
-semantic layer.
+Reads ``camera.last_frame`` so display never drains the pipeline's capture queue.
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from typing import Any, Optional, Sequence
 
@@ -91,6 +73,10 @@ class DesktopPanel:
         self._exit_requested = False
         self._layout_name = layout_name
         self._pointer = Pointer()
+        self._compose_interval_s = max(0.0, float(interval_ms or 0.0)) / 1000.0
+        self._last_compose_key: Optional[tuple] = None
+        self._last_compose_pressed: str = ""
+        self._last_compose_at: float = 0.0
 
     # ------------------------------------------------------------------ #
     # state
@@ -120,14 +106,30 @@ class DesktopPanel:
     # composition
     # ------------------------------------------------------------------ #
 
+    def needs_compose(self, state_key: tuple, *, now: Optional[float] = None) -> bool:
+        """Gate panel redraws by state fingerprint and interval_ms.
+
+        Button press changes bypass the time interval so UI feedback has zero lag.
+        """
+        if self._last_compose_key is None or self._pressed != self._last_compose_pressed:
+            return True
+        if state_key == self._last_compose_key:
+            return False
+        if self._compose_interval_s > 0.0:
+            t = time.monotonic() if now is None else float(now)
+            if t - self._last_compose_at < self._compose_interval_s:
+                return False
+        return True
+
     def compose(self, frame: Optional[np.ndarray], hits: Sequence[Any],
-                state: Any) -> np.ndarray:
+                state: Any, *, state_key: Optional[tuple] = None) -> np.ndarray:
         """Letterbox the frame into the panel and draw the HUD on top.
 
         Args:
             frame: The camera frame (BGR) or None when there is none yet.
             hits: The detection boxes in FRAME pixels.
             state: The HUD content (a hud.HudState).
+            state_key: Optional fingerprint stored for subsequent ``needs_compose``.
 
         Returns:
             The panel buffer.  It is the same object every call, so the
@@ -146,6 +148,10 @@ class DesktopPanel:
             layout_name=self._layout_name,
         )
         self._pointer.attach(scene)
+        self._last_compose_at = time.monotonic()
+        self._last_compose_pressed = self._pressed
+        if state_key is not None:
+            self._last_compose_key = state_key
         return self._buffer
 
     def _state_in_panel_space(self, state: Any, hits: Sequence[Any],

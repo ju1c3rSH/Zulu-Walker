@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 
 @runtime_checkable
@@ -26,6 +27,11 @@ class Camera(Protocol):
     @property
     def last_raw(self):
         """Most recent raw frame (a maix Image; None on platforms without maix)."""
+        ...
+
+    @property
+    def frame_serial(self) -> int:
+        """Monotonic count of fresh captured frames (0 before any frame)."""
         ...
 
     @property

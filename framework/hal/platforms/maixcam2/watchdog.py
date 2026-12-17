@@ -1,9 +1,4 @@
-"""MaixCAM2 hardware watchdog adapter (ARCH-02 capability implementation).
-
-Deliberately dumb: construction starts the 10s countdown, ``feed`` raises on
-hardware errors, and rate limiting / failure accounting belong to the caller
-(see app.main._make_wdt_feed).
-"""
+"""MaixCAM2 hardware watchdog adapter (rate-limiting belongs to the caller)."""
 
 from __future__ import annotations
 
@@ -20,12 +15,4 @@ class MaixWatchdog:
         self._wdt.feed()
 
     def disable(self) -> None:
-        # Firmware revisions expose different shutdown verbs; probe them.
-        for name in ("disable", "stop", "close"):
-            fn = getattr(self._wdt, name, None)
-            if callable(fn):
-                try:
-                    fn()
-                    return
-                except Exception:
-                    continue
+        self._wdt.stop()

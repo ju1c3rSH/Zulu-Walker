@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -11,6 +11,9 @@ from utils.thread_cpu import thread_cpu
 from .task_manager import TaskManager, Task
 from .processors.base import VisionResult
 from .processors.registry import get_processor
+
+if TYPE_CHECKING:
+    from framework.ai.manager import ModelManager
 
 
 class PipelineCamera:
@@ -27,6 +30,7 @@ class PipelineCamera:
         image_width: int = 640,
         image_height: int = 480,
         ai: Optional[AIInference] = None,
+        model_manager: Optional["ModelManager"] = None,
     ) -> None:
         self.pipeline_id = pipeline_id
         self.camera = camera
@@ -37,6 +41,7 @@ class PipelineCamera:
         self._last_results: Dict[str, VisionResult] = {}
         self._last_input_serial: Optional[int] = None
         self._ai: Optional[AIInference] = ai
+        self._model_manager = model_manager
 
         # Per-frame stage timing for [PERF] vision attribution. Populated by
         # process_frame(); consumers read it after each call.
@@ -81,6 +86,8 @@ class PipelineCamera:
             except ValueError:
                 continue
             processor = processor_cls(task_name)
+            if self._model_manager is not None and hasattr(processor, "set_model_manager"):
+                processor.set_model_manager(self._model_manager)
             if self._ai is not None and hasattr(processor, "set_ai"):
                 processor.set_ai(self._ai)
             task = Task(task_name, processor, task_enabled)
@@ -115,42 +122,28 @@ class PipelineCamera:
         return fallback_ms, 0.0
 
     def process_frame(self, fps: float = 0.0) -> Tuple[Optional[np.ndarray], Dict[str, VisionResult]]:
-        """Run all enabled tasks on the newest camera frame.
-
-        Returns:
-            ``(processed_frame, {task_name: result})``; ``(None, {})`` when no
-            new pixels are available.
-
-        Context:
-            Publishes ``stage_ms`` with read/convert/tasks wall+CPU costs.
-            Timing is observation-only and adds no HAL dependency.
-        """
+        """Run all enabled tasks on the newest frame; returns ``(None, {})`` if no new frame."""
         _t0, _c0 = time.perf_counter(), thread_cpu()
         raw_img = self.camera.read_raw()
         _t1, _c1 = time.perf_counter(), thread_cpu()
         read_ms, conv_ms = self._camera_stage((_t1 - _t0) * 1000.0)
         read_cpu = (_c1 - _c0) * 1000.0
 
-        if raw_img is not None:
-            frame = raw_img
-            self._last_frame = frame
-        else:
-            frame = self._last_frame
-
-        if frame is None:
+        if raw_img is None:
             self.stage_ms = {"read": read_ms, "read_cpu": read_cpu,
                              "convert": conv_ms, "tasks": 0.0, "tasks_cpu": 0.0}
             return None, {}
 
-        # Freshness gate: no new pixels from read_raw (stall / reconnect) leaves
-        # a frozen cached frame. Re-running tasks on it would pass stale
-        # detections off as fresh, so report no new data instead.
+        # Second-line guard against drivers that return the same cached buffer
+        # without advancing frame_serial.
         serial = getattr(self.camera, "frame_serial", None)
-        if serial is not None and serial == self._last_input_serial:
+        if serial is not None and serial == self._last_input_serial and raw_img is self._last_frame:
             self.stage_ms = {"read": read_ms, "read_cpu": read_cpu,
                              "convert": conv_ms, "tasks": 0.0, "tasks_cpu": 0.0}
             return None, {}
         self._last_input_serial = serial
+        self._last_frame = raw_img
+        frame = raw_img
 
         env_context = {
             "fps": fps,

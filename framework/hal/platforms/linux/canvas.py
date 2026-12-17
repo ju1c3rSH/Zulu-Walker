@@ -1,21 +1,8 @@
-"""CvCanvas: the desktop backend of :mod:`framework.ui.canvas`.
+"""CvCanvas: desktop Canvas backend drawing directly into a BGR uint8 ndarray.
 
-Draws straight into a BGR uint8 ``ndarray`` - the container the Linux/Windows
-camera already delivers - so nothing is converted before presentation.
-
-Two measurements drive the implementation (640x480, OpenCV 5.1, WIN32UI):
-
-* ``cv2.rectangle(..., thickness=-1, LINE_8)`` costs ~0.03 ms, while
-  ``buf[y:y+h, x:x+w] = color`` costs ~1.2 ms because numpy broadcasts a
-  3-byte value across the slice element by element. Fills therefore go through
-  cv2, not numpy. cv2 also clips negative/oversized rectangles; a numpy slice
-  silently drops the whole block instead.
-* ``cv2.putText`` costs ~7 us per call, so a text cache buys nothing. Text is
-  drawn directly, with the baseline offset computed per string.
-
-Fills use ``LINE_8`` (hard edge, matching a numpy fill); strokes use
-``LINE_AA``. Mixing the two inside one primitive would make edges depend on
-``fill``, which the protocol does not promise.
+Measurements (640x480, OpenCV 5.1 Win32): ``cv2.rectangle(thickness=-1)`` takes
+~0.03 ms vs ~1.2 ms for numpy slice fill; ``cv2.putText`` takes ~7 us/call.
+Fills use ``LINE_8`` (hard edge) and strokes use ``LINE_AA``.
 """
 
 from __future__ import annotations

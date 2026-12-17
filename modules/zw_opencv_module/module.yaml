@@ -1,0 +1,8 @@
+name: zw_opencv_module
+entrypoint: "modules.zw_opencv_module.module:PerceptionModule"
+platforms: []
+default_domain: "core"
+hal_requires: ["cameras"]
+hal_optional: ["ai", "canvas", "display"]
+depends_on: []
+config_key: null

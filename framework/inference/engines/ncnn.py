@@ -1,43 +1,12 @@
-"""Engine adapter for ncnn, the CPU and Vulkan engine of the framework.
+"""ncnn tensor-level engine adapter (CPU and Vulkan).
 
-The adapter is tensor level: it hands ncnn the canonical tensor and hands
-back the raw output blob.  Decoding the blob and suppressing the boxes
-belong to the wrapper, so nothing here knows what a detection is.
-
-Three properties of the ncnn Python binding shape the implementation, and
-all three are easy to get wrong:
-
-* A Mat is planar.  The memory of a (C, H, W) array is the C planes of an
-  H x W image, which is the layout an NCHW tensor has.  The canonical form
-  of the framework is HWC, so the adapter transposes once - the same memory
-  the onnxruntime adapter produces, only with other axis names.
-* substract_mean_normalize multiplies by its second argument and wants one
-  value per channel.  The framework formula is (x - mean) / std, so the
-  adapter passes 1 / std as the second argument.
-* extract(name, 1) returns a reference into the extractor.  The copy into a
-  numpy array must happen while the extractor is still alive, otherwise the
-  data is read after it was released.
-
-The ncnn artifact is a pair of files, a .param with the graph and a .bin
-with the weights.  The .bin carries neither the tensor names nor the
-shapes, so the manifest is the only declaration of the io mapping and the
-graph is only cross-checked against it.
-
-The Vulkan path has four properties that are easy to get wrong, and every
-one of them costs either correctness or an order of magnitude of speed:
-
-* the device has to be bound, and use_vulkan_compute has to be on, before
-  the graph is loaded, because load_model packs the weights for the device
-  that is active at that moment;
-* "auto" must follow get_default_gpu_index(), not index 0.  ncnn ranks its
-  devices and index 0 is frequently the integrated GPU, so forcing 0 turns
-  a working configuration into a slow one;
-* create_gpu_instance() and destroy_gpu_instance() are reference counted by
-  the library and must be called in pairs, otherwise a reload leaks a
-  Vulkan instance per cycle;
-* the CPU fp16 knobs (use_fp16_packed / storage / arithmetic) do not decide
-  the Vulkan precision.  The device negotiates that itself, so the adapter
-  reports the flags it set and does not claim fp16 because of them.
+Traps verified against ncnn Python bindings:
+- ``Mat`` from ndarray is planar ``(C, H, W)``; transpose HWC -> NCHW once.
+- ``substract_mean_normalize`` multiplies by its second arg, so pass ``1 / std``.
+- ``extract(name, 1)`` views extractor memory; copy to ndarray before releasing it.
+- Bind device + ``use_vulkan_compute`` before ``load_model``; ``"auto"`` uses
+  ``get_default_gpu_index()`` rather than index 0.
+- ``create_gpu_instance()`` / ``destroy_gpu_instance()`` are refcounted and must pair.
 """
 
 from __future__ import annotations

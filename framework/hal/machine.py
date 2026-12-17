@@ -1,24 +1,80 @@
 ﻿from __future__ import annotations
 
+from dataclasses import dataclass, field
 import importlib
 import logging
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 import yaml
 
 from framework.hal.camera_hub import CameraHub
 from framework.hal.interface import AIInference, Battery, Display, Uart
-try:
-    from utils.cpu_affinity import configure as configure_cpu_affinity
-except ImportError:
-    def configure_cpu_affinity(cfg): pass
+
+if TYPE_CHECKING:
+    from framework.ai.manager import ModelManager
 try:
     from utils.boot_timing import BootTimer
 except ImportError:
     BootTimer = None
 
 logger = logging.getLogger(__name__)
+
+_VALID_ROLES = ("all", "control", "vision")
+_VALID_RUNTIME_MODES = ("thread", "process", "auto")
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessConfig:
+    heartbeat_timeout_s: float = 3.0
+    startup_timeout_s: float = 15.0
+    control_affinity: tuple[int, ...] = (0,)
+    vision_affinity: tuple[int, ...] = (1,)
+
+
+def resolve_runtime_mode(cfg: Optional[dict]) -> str:
+    """Resolve and validate top-level ``runtime_mode`` ('thread' | 'process')."""
+    cfg = cfg or {}
+    raw = cfg.get("runtime_mode")
+    mode = "thread" if raw is None else raw
+    if not isinstance(mode, str) or mode not in _VALID_RUNTIME_MODES:
+        raise ValueError(
+            f"Invalid runtime_mode={raw!r}; expected one of {_VALID_RUNTIME_MODES}"
+        )
+    platform = str(cfg.get("platform", "maixcam2"))
+    if mode == "auto":
+        return "thread" if platform == "maixcam1" else "process"
+    if mode == "process" and platform == "maixcam1":
+        logger.error(
+            "runtime_mode='process' on maixcam1 exceeds its 128 MB RAM budget; refusing startup"
+        )
+        raise ValueError(
+            "runtime_mode='process' is not supported on maixcam1 (use 'thread' or 'auto')"
+        )
+    return mode
+
+
+def parse_process_config(cfg: Optional[dict]) -> ProcessConfig:
+    """Parse and validate the optional ``process:`` section."""
+    raw = (cfg or {}).get("process")
+    if raw is None:
+        return ProcessConfig()
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid process config: expected mapping, got {type(raw).__name__}")
+    hb = float(raw.get("heartbeat_timeout_s", 3.0))
+    startup = float(raw.get("startup_timeout_s", 15.0))
+    if hb <= 0.0:
+        raise ValueError(f"process.heartbeat_timeout_s must be > 0, got {hb}")
+    if startup <= 0.0:
+        raise ValueError(f"process.startup_timeout_s must be > 0, got {startup}")
+    ctrl = tuple(int(c) for c in raw.get("control_affinity", (0,)))
+    viz = tuple(int(c) for c in raw.get("vision_affinity", (1,)))
+    return ProcessConfig(
+        heartbeat_timeout_s=hb,
+        startup_timeout_s=startup,
+        control_affinity=ctrl,
+        vision_affinity=viz,
+    )
 
 
 def _runtime_options(raw: Any) -> dict:
@@ -36,6 +92,31 @@ def _runtime_options(raw: Any) -> dict:
     return {}
 
 
+def _init_model_manager(ai_config: dict) -> tuple["ModelManager", AIInference]:
+    """Build and initialize ``ModelManager`` + ``AIInference`` bridge from ``ai:`` config."""
+    from framework.ai.backends import probe_backend
+    from framework.ai.compat import ModelManagerAIAdapter
+    from framework.ai.config import parse_ai_config
+    from framework.ai.manager import ModelManager
+
+    cfg = parse_ai_config(ai_config)
+    probe_backend(cfg.backend)
+
+    manager = ModelManager(
+        switch_timeout_ms=cfg.switch_timeout_ms,
+        default_backend=cfg.backend,
+    )
+    adapter = ModelManagerAIAdapter(manager, default_backend=cfg.backend)
+    for spec in cfg.models:
+        manager.register(spec)
+        adapter._specs[spec.name] = spec
+
+    manager.preload(budget_ms=cfg.preload_budget_ms)
+    if cfg.active:
+        manager.switch(cfg.active)
+    return manager, adapter
+
+
 class Machine:
     def __init__(
         self,
@@ -48,58 +129,96 @@ class Machine:
         platform: Optional[str] = None,
         battery: Optional[Battery] = None,
         canvas_factory: Optional[object] = None,
+        model_manager: Optional["ModelManager"] = None,
+        owned_resources: Optional[frozenset[str]] = None,
     ) -> None:
         self.camera_hub = camera_hub
         self.display = display
         self.uart = uart
         self.ai = ai
+        self.model_manager = model_manager
         self.platform = platform
-        # Platform capability hooks (probed via getattr, never hard imports):
         self.exit_check = exit_check
         self.sys_info = sys_info
-        # Turns a frame into a UI Canvas; None on a platform without one, in
-        # which case the vision module simply renders no HUD.
         self.canvas_factory = canvas_factory
-        # Optional fuel gauge: an instance on platforms with a PMU/sysfs gauge,
-        # None elsewhere. Constructed in create(), so the main loop is untouched.
         self.battery = battery
+        self._owned_resources = owned_resources
 
     @classmethod
-    def create(cls, config_path: str = "project_config.yaml") -> "Machine":
-        """Build a Machine from config, marking each slow stage on stdout.
+    def _role_resources(cls, role: str, has_panel: bool) -> tuple[str, ...]:
+        if role == "all":
+            return (
+                "cameras",
+                "ai",
+                "canvas",
+                "display",
+                "uart",
+                "battery",
+                "sysinfo",
+                "exit_check",
+            )
+        if role == "control":
+            return ("uart", "battery", "sysinfo", "exit_check")
+        if role == "vision":
+            if has_panel:
+                return ("cameras", "ai", "canvas")
+            return ("cameras", "ai", "canvas", "display")
+        raise ValueError(f"Invalid Machine role={role!r}; expected {_VALID_ROLES}")
 
-        Args:
-            config_path: YAML config; missing file falls back to maixcam2 defaults.
+    @classmethod
+    def create(cls, config_path: str = "project_config.yaml", role: str = "all") -> "Machine":
+        """Build a Machine from config using legacy ``role`` scope."""
+        if role not in _VALID_ROLES:
+            raise ValueError(f"Invalid Machine role={role!r}; expected {_VALID_ROLES}")
 
-        Returns:
-            Fully assembled Machine.
-
-        Context:
-            Timing marks are observation-only; BootTimer absence is a no-op.
-        """
-        bt = BootTimer("machine") if BootTimer else None
         path = Path(config_path)
-        display_enabled = True
         if not path.exists():
             logger.warning("%s not found, using platform=maixcam2 defaults", config_path)
-            platform = "maixcam2"
-            cameras_config = []
-            uart_config = {"port": "/dev/ttyS1", "baudrate": 921600}
-            ai_config = None
+            cfg: dict[str, Any] = {}
         else:
             with open(path) as f:
-                cfg = yaml.safe_load(f)
-            platform = cfg.get("platform", "maixcam2")
-            display_enabled = bool(cfg.get("display_enabled", True))
-            cameras_config = cfg.get("cameras", [])
-            uart_defaults = cfg.get("uart_defaults", {})
-            uart_config = {
-                "port": uart_defaults.get("port", "/dev/ttyS1"),
-                "baudrate": uart_defaults.get("baudrate", 921600),
-            }
-            ai_config = cfg.get("ai")
-            cpu_affinity_cfg = cfg.get("cpu_affinity")
-            configure_cpu_affinity(cpu_affinity_cfg)
+                cfg = yaml.safe_load(f) or {}
+            resolve_runtime_mode(cfg)
+            parse_process_config(cfg)
+
+        platform = cfg.get("platform", "maixcam2")
+        platform_mod = importlib.import_module(f"framework.hal.platforms.{platform}")
+        has_panel = callable(getattr(platform_mod, "create_panel", None))
+        resources = cls._role_resources(role, has_panel)
+        return cls.create_for_domain(config_path, resources=resources, cfg=cfg)
+
+    @classmethod
+    def create_for_domain(
+        cls,
+        config_path: str = "project_config.yaml",
+        resources: Iterable[str] = (),
+        *,
+        cfg: Optional[dict[str, Any]] = None,
+    ) -> "Machine":
+        """Build a Machine initializing only the HAL resources owned by a domain."""
+        from framework.runtime.resources import validate_resource_names
+
+        owned = set(validate_resource_names(resources, owner="domain"))
+
+        bt = BootTimer("machine") if BootTimer else None
+        if cfg is None:
+            path = Path(config_path)
+            if not path.exists():
+                logger.warning("%s not found, using platform=maixcam2 defaults", config_path)
+                cfg = {}
+            else:
+                with open(path) as f:
+                    cfg = yaml.safe_load(f) or {}
+
+        platform = cfg.get("platform", "maixcam2")
+        display_enabled = bool(cfg.get("display_enabled", True))
+        cameras_config = cfg.get("cameras", [])
+        uart_defaults = cfg.get("uart_defaults", {})
+        uart_config = {
+            "port": uart_defaults.get("port", "/dev/ttyS1"),
+            "baudrate": uart_defaults.get("baudrate", 921600),
+        }
+        ai_config = cfg.get("ai")
 
         if bt:
             bt.mark("config")
@@ -107,65 +226,86 @@ class Machine:
 
         hub = CameraHub.init_instance(platform)
 
-        # Optional platform capabilities: probe by name instead of branching
-        # on the platform string (ARCH-06/MOD-02/ARCH-07).
-        exit_factory = getattr(platform_mod, "create_exit_check", None)
+        exit_factory = (
+            getattr(platform_mod, "create_exit_check", None)
+            if "exit_check" in owned
+            else None
+        )
         exit_check = exit_factory() if callable(exit_factory) else None
-        source_resolver = getattr(platform_mod, "resolve_camera_source", None)
-        canvas_factory = getattr(platform_mod, "create_canvas", None)
+
+        source_resolver = (
+            getattr(platform_mod, "resolve_camera_source", None)
+            if "cameras" in owned
+            else None
+        )
+        canvas_factory = (
+            getattr(platform_mod, "create_canvas", None)
+            if "canvas" in owned
+            else None
+        )
         if not callable(canvas_factory):
             canvas_factory = None
-        sysinfo_factory = getattr(platform_mod, "create_sys_info", None)
+
+        sysinfo_factory = (
+            getattr(platform_mod, "create_sys_info", None)
+            if "sysinfo" in owned
+            else None
+        )
         try:
             sys_info = sysinfo_factory() if callable(sysinfo_factory) else None
         except Exception as e:
             logger.warning("SysInfo unavailable: %s", e)
             sys_info = None
 
-        for cam_cfg in cameras_config:
-            cid = cam_cfg.get("camera_id", str(cam_cfg.get("source", "")))
-            raw_source = cam_cfg["source"]
-            if callable(source_resolver):
-                source = source_resolver(raw_source)
-                if source != raw_source:
-                    logger.info("Camera '%s': source %s -> %s", cid, raw_source, source)
-            else:
-                source = raw_source
-            hub.open(
-                camera_id=cid,
-                source=source,
-                width=cam_cfg.get("width", 640),
-                height=cam_cfg.get("height", 480),
-                fps=cam_cfg.get("fps"),
-                camera_stream_queue_size=cam_cfg.get("camera_stream_queue_size", 2),
-                focal_length_mm=cam_cfg.get("focal_length_mm"),
-                sensor_width_mm=cam_cfg.get("sensor_width_mm"),
-                sensor_height_mm=cam_cfg.get("sensor_height_mm"),
-                exposure_us=cam_cfg.get("exposure_us"),
-                gain=cam_cfg.get("gain"),
-                aec=cam_cfg.get("aec"),
-            )
+        if "cameras" in owned:
+            for cam_cfg in cameras_config:
+                cid = cam_cfg.get("camera_id", str(cam_cfg.get("source", "")))
+                raw_source = cam_cfg["source"]
+                if callable(source_resolver):
+                    source = source_resolver(raw_source)
+                    if source != raw_source:
+                        logger.info("Camera '%s': source %s -> %s", cid, raw_source, source)
+                else:
+                    source = raw_source
+                hub.open(
+                    camera_id=cid,
+                    source=source,
+                    width=cam_cfg.get("width", 640),
+                    height=cam_cfg.get("height", 480),
+                    fps=cam_cfg.get("fps"),
+                    camera_stream_queue_size=cam_cfg.get("camera_stream_queue_size", 2),
+                    focal_length_mm=cam_cfg.get("focal_length_mm"),
+                    sensor_width_mm=cam_cfg.get("sensor_width_mm"),
+                    sensor_height_mm=cam_cfg.get("sensor_height_mm"),
+                    exposure_us=cam_cfg.get("exposure_us"),
+                    gain=cam_cfg.get("gain"),
+                    aec=cam_cfg.get("aec"),
+                )
         if bt:
             bt.mark("cameras")
 
-        # `display_enabled: false` is a hard "no LCD" switch: skipping creation
-        # avoids the panel init cost and guarantees nothing downstream can
-        # present (the sink group only exists when a display object does).
-        display = platform_mod.create_display() if display_enabled else None
-        if display is None:
-            logger.info("Display disabled by config (display_enabled=false)")
-        try:
-            uart = platform_mod.create_uart(**uart_config)
-        except Exception as e:
-            logger.warning("UART creation failed (non-fatal): %s", e)
-            uart = None
+        display = (
+            platform_mod.create_display()
+            if ("display" in owned and display_enabled)
+            else None
+        )
+        if "display" in owned and display_enabled and display is None:
+            logger.info("Display disabled or unavailable")
 
-        # Battery, like display/uart, is initialized in create() (on Pro this
-        # opens i2c-4, ~2.4 ms). Deferring it to the first read would put a cold
-        # import into a main-loop tick. Platforms without create_battery keep
-        # None: capability probing, no hard import.
+        uart = None
+        if "uart" in owned:
+            try:
+                uart = platform_mod.create_uart(**uart_config)
+            except Exception as e:
+                logger.warning("UART creation failed (non-fatal): %s", e)
+                uart = None
+
         battery: Optional[Battery] = None
-        battery_factory = getattr(platform_mod, "create_battery", None)
+        battery_factory = (
+            getattr(platform_mod, "create_battery", None)
+            if "battery" in owned
+            else None
+        )
         if callable(battery_factory):
             try:
                 battery = battery_factory()
@@ -173,67 +313,60 @@ class Machine:
                 logger.warning("Battery creation failed (non-fatal): %s", e)
                 battery = None
 
-        # --- AI initialization ---
-        # Two paths.  An explicit engine in the config selects the kernel
-        # driven backend, which owns the artifact and the manifest; without
-        # an engine the platform keeps its own backend (the MaixCAM
-        # platforms bind maix.nn directly and read the MUD file).
         ai: Optional[AIInference] = None
-        if ai_config is not None:
+        model_manager: Optional["ModelManager"] = None
+        if "ai" in owned and ai_config is not None:
+            backend_id = str(ai_config.get("backend") or "").strip()
             engine_id = str(ai_config.get("engine") or "").strip()
-            # The accelerator is a deployment property, not an artifact
-            # property: the same .onnx runs on a CPU laptop, a DirectML
-            # desktop and a CUDA host, and only this block differs.
-            runtime_options = _runtime_options(ai_config.get("runtime"))
-            try:
-                if engine_id:
-                    ai = platform_mod.create_ai(
-                        engine=engine_id,
-                        switch_timeout_ms=int(
-                            ai_config.get("switch_timeout_ms", 2000)
-                        ),
-                        frame=ai_config.get("frame"),
-                        runtime_options=runtime_options,
-                    )
-                else:
-                    ai = platform_mod.create_ai()
-                models_cfg = ai_config.get("models", [])
-                for m in models_cfg:
-                    manifest_path = m.get("manifest")
-                    model_runtime = _runtime_options(m.get("runtime"))
-                    if manifest_path:
-                        ai.add(
-                            nick_name=m["nick_name"],
-                            model_path=m["model"],
-                            model_type=m.get("model_type", "auto"),
-                            manifest_path=manifest_path,
-                            runtime_options=model_runtime,
+            if backend_id:
+                model_manager, ai = _init_model_manager(ai_config)
+            else:
+                runtime_options = _runtime_options(ai_config.get("runtime"))
+                try:
+                    if engine_id:
+                        ai = platform_mod.create_ai(
+                            engine=engine_id,
+                            switch_timeout_ms=int(
+                                ai_config.get("switch_timeout_ms", 2000)
+                            ),
+                            frame=ai_config.get("frame"),
+                            runtime_options=runtime_options,
                         )
                     else:
-                        ai.add(
-                            nick_name=m["nick_name"],
-                            model_path=m["model"],
-                            model_type=m.get("model_type", "auto"),
-                        )
-                active = ai_config.get("active")
-                if active:
-                    if active in ai.models:
-                        ai.switch(active)
-                    else:
-                        logger.warning(
-                            "AI active model '%s' not in registered models %s",
-                            active,
-                            ai.models,
-                        )
-            except Exception as e:
-                logger.error("Failed to initialize AI: %s", e)
-                if engine_id:
-                    # An explicitly configured engine that cannot be brought
-                    # up is a startup failure.  A silent downgrade would run
-                    # the system an order of magnitude slower with no visible
-                    # cause, so the failure stays visible.
-                    raise
-                ai = None
+                        ai = platform_mod.create_ai()
+                    models_cfg = ai_config.get("models", [])
+                    for m in models_cfg:
+                        manifest_path = m.get("manifest")
+                        model_runtime = _runtime_options(m.get("runtime"))
+                        if manifest_path:
+                            ai.add(
+                                nick_name=m["nick_name"],
+                                model_path=m["model"],
+                                model_type=m.get("model_type", "auto"),
+                                manifest_path=manifest_path,
+                                runtime_options=model_runtime,
+                            )
+                        else:
+                            ai.add(
+                                nick_name=m["nick_name"],
+                                model_path=m["model"],
+                                model_type=m.get("model_type", "auto"),
+                            )
+                    active = ai_config.get("active")
+                    if active:
+                        if active in ai.models:
+                            ai.switch(active)
+                        else:
+                            logger.warning(
+                                "AI active model '%s' not in registered models %s",
+                                active,
+                                ai.models,
+                            )
+                except Exception as e:
+                    logger.error("Failed to initialize AI: %s", e)
+                    if engine_id:
+                        raise
+                    ai = None
         if bt:
             bt.summary("TOTAL")
 
@@ -247,10 +380,14 @@ class Machine:
             platform=platform,
             battery=battery,
             canvas_factory=canvas_factory,
+            model_manager=model_manager,
+            owned_resources=frozenset(owned),
         )
 
     def close(self) -> None:
-        if self.camera_hub:
+        if self.camera_hub and (
+            self._owned_resources is None or "cameras" in self._owned_resources
+        ):
             try:
                 self.camera_hub.release_all()
             except Exception as e:
@@ -265,7 +402,12 @@ class Machine:
                 self.uart.disconnect()
             except Exception as e:
                 logger.error("UART disconnect error: %s", e)
-        if self.ai is not None:
+        if self.model_manager is not None:
+            try:
+                self.model_manager.close()
+            except Exception as e:
+                logger.error("ModelManager close error: %s", e)
+        elif self.ai is not None:
             try:
                 self.ai.unload()
             except Exception as e:

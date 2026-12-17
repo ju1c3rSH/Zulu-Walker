@@ -53,10 +53,10 @@ ENGINE_ROOTS = frozenset(
 )
 CV2_ROOTS = frozenset({"cv2"})
 
-PLATFORM_EXEMPT_DIRS = ("hal/platforms", "inference/engines")
-ENGINE_EXEMPT_DIRS = ("hal/platforms", "inference/engines")
-CV2_EXEMPT_DIRS = ("hal/platforms", "inference/engines")
-CV2_EXEMPT_FILES = ("inference/ops.py",)
+PLATFORM_EXEMPT_DIRS = ("hal/platforms", "inference/engines", "ai/backends")
+ENGINE_EXEMPT_DIRS = ("hal/platforms", "inference/engines", "ai/backends")
+CV2_EXEMPT_DIRS = ("hal/platforms", "inference/engines", "ai/backends")
+CV2_EXEMPT_FILES = ("inference/ops.py", "ai/types.py")
 
 
 class Rule(NamedTuple):

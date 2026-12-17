@@ -6,7 +6,7 @@ import os
 import time
 import traceback
 from threading import Thread
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +16,9 @@ import yaml
 
 from framework.hal.camera_hub import CameraHub
 from framework.hal.interface import AIInference, frame_for_display, frame_size
+
+if TYPE_CHECKING:
+    from framework.ai.manager import ModelManager
 from framework.slot import Slot
 from framework.ui.composer import HudComposer
 from framework.ui.view_state import ViewState
@@ -32,6 +35,7 @@ _module_dir = os.path.dirname(__file__)
 class VisionManager:
     def __init__(self, camera_hub: CameraHub, config_path: str = None,
                  ai: Optional[AIInference] = None,
+                 model_manager: Optional["ModelManager"] = None,
                  canvas_factory: Optional[Callable[[Any], Any]] = None,
                  layout_name: str = "device") -> None:
         self._hub = camera_hub
@@ -40,14 +44,21 @@ class VisionManager:
         )
         self._pipelines: Dict[str, PipelineCamera] = {}
         self._ai = ai
+        self._model_manager = model_manager
         self._running = False
         self._process_thread: Optional[Thread] = None
         self._result_callbacks: List[Callable[[Dict], None]] = []
         self._event_bus = None
 
         self._fps_data: Dict[str, dict] = {}
+        self._step_count = 0
+        self._aec_counter = 0
+        self._aec_enabled = False
+        self._aec_cam_id = ""
+        self._aec_cfg = None
 
         self._any_fresh = False
+        self._results_gen: int = 0
         self._results_slot: Slot = Slot()
         self._results_seen_gen: int = 0
         # When to copy, when to redraw, which buffer to reuse - that is
@@ -116,7 +127,7 @@ class VisionManager:
         if self._composer is not None:
             self._composer.set_canvas_factory(factory)
 
-    def start(self) -> None:
+    def start(self, *, spawn_thread: bool = True) -> None:
         if self._running:
             return
 
@@ -160,6 +171,7 @@ class VisionManager:
                 image_width=pipe_cfg.get("width", 640),
                 image_height=pipe_cfg.get("height", 480),
                 ai=self._ai,
+                model_manager=self._model_manager,
             )
             self._pipelines[pipeline_id] = pipe
 
@@ -176,14 +188,42 @@ class VisionManager:
                 break
 
         self._running = True
-        self._process_thread = Thread(target=self._process_loop, daemon=True)
-        self._process_thread.start()
+        if spawn_thread:
+            self._process_thread = Thread(target=self._process_loop, daemon=True)
+            self._process_thread.start()
+
+    def step_once(self) -> bool:
+        """Run one vision pipeline step; returns True when any pipeline got a fresh frame."""
+        profiler.start("total")
+        _, all_results, any_fresh = self.process_all()
+
+        self._update_display_frame()
+
+        if any_fresh:
+            self._results_gen += 1
+        if self._event_bus and (any_fresh or self._results_slot.gen == 0):
+            self._results_slot.publish(all_results)
+
+        for cb in self._result_callbacks:
+            try:
+                cb(all_results)
+            except Exception:
+                pass
+
+        if self._aec_enabled:
+            self._aec_counter += 1
+            interval = self._aec_cfg.get("adjust_interval_frames", 30)
+            if self._aec_counter >= interval:
+                self._aec_counter = 0
+                self._adjust_exposure()
+
+        profiler.stop("total")
+        self._step_count += 1
+        if self._step_count % 120 == 0:
+            gc.collect(0)
+        return any_fresh
 
     def _process_loop(self) -> None:
-        from utils.cpu_affinity import bind_current_thread
-        bind_current_thread("vision_processing")
-
-        _frame_count = 0
         while self._running:
             try:
                 self._wdt_feed()
@@ -191,37 +231,12 @@ class VisionManager:
                 if self._wdt_count % 100 == 0:
                     log_print(f"[WDT] viz feed #{self._wdt_count}")
 
-                profiler.start("total")
-                _, all_results, any_fresh = self.process_all()
-
-                self._update_display_frame()
-
-                if self._event_bus:
-                    self._results_slot.publish(all_results)
-
-                for cb in self._result_callbacks:
-                    try:
-                        cb(all_results)
-                    except Exception as e:
-                        pass
-
-                if self._aec_enabled:
-                    self._aec_counter += 1
-                    interval = self._aec_cfg.get("adjust_interval_frames", 30)
-                    if self._aec_counter >= interval:
-                        self._aec_counter = 0
-                        self._adjust_exposure()
-
-                profiler.stop("total")
+                any_fresh = self.step_once()
                 time.sleep(0)
                 if any_fresh:
                     profiler.end_frame()
                 else:
                     time.sleep(0.001)
-
-                _frame_count += 1
-                if _frame_count % 120 == 0:
-                    gc.collect(0)
             except Exception:
                 traceback.print_exc()
                 time.sleep(1.0)
@@ -252,6 +267,67 @@ class VisionManager:
 
         return None, all_results, any_fresh
 
+    def _adjust_exposure(self) -> None:
+        """Adjust camera sensor gain via PI loop on the configured ROI."""
+        if not self._aec_enabled:
+            return
+        cam = self._hub.get(self._aec_cam_id or "main")
+        if cam is None:
+            return
+        rgb = getattr(cam, "last_rgb", None)
+        bgr = getattr(cam, "last_frame", None)
+        if rgb is not None:
+            frame, code = rgb, cv2.COLOR_RGB2GRAY
+        elif bgr is not None:
+            frame, code = bgr, cv2.COLOR_BGR2GRAY
+        else:
+            return
+        try:
+            h, w = frame.shape[:2]
+            roi = self._aec_cfg.get("roi", [0.4, 0.7, 0.0, 1.0])
+            ry0, ry1 = int(h * roi[0]), int(h * roi[1])
+            rx0, rx1 = int(w * roi[2]), int(w * roi[3])
+            if ry1 <= ry0 or rx1 <= rx0:
+                return
+            patch = frame[ry0:ry1, rx0:rx1]
+            gray = patch if patch.ndim == 2 else cv2.cvtColor(patch, code)
+            mean_val = float(np.mean(gray))
+
+            alpha = self._aec_cfg.get("ema_alpha", 0.1)
+            if self._aec_ema is None:
+                self._aec_ema = mean_val
+            else:
+                self._aec_ema = (1.0 - alpha) * self._aec_ema + alpha * mean_val
+
+            target = self._aec_cfg.get("target_mean", 80)
+            deadband = self._aec_cfg.get("deadband", 8)
+            err = target - self._aec_ema
+            if abs(err) <= deadband:
+                return
+
+            max_i = self._aec_cfg.get("max_i", 100)
+            self._aec_err_i = max(-max_i, min(max_i, self._aec_err_i + err))
+
+            kp = self._aec_cfg.get("kp", 0.5)
+            ki = self._aec_cfg.get("ki", 0.05)
+            delta = kp * err + ki * self._aec_err_i
+
+            last_gain = getattr(cam, "last_gain", None)
+            if last_gain is None:
+                return
+            gain_min = self._aec_cfg.get("gain_min", 50)
+            gain_max = self._aec_cfg.get("gain_max", 600)
+            new_gain = max(gain_min, min(gain_max, int(last_gain + delta)))
+
+            if new_gain != last_gain and hasattr(cam, "set_gain"):
+                cam.set_gain(new_gain)
+                logger.debug(
+                    "AEC: gain %s->%s mean=%.1f ema=%.1f err=%.1f delta=%.1f",
+                    last_gain, new_gain, mean_val, self._aec_ema, err, delta,
+                )
+        except Exception:
+            logger.warning("AEC adjust_exposure failed", exc_info=True)
+
     def get_display_frame(self):
         """The most recently composed frame, or None without a composer."""
         return self._composer.frame if self._composer is not None else None
@@ -265,19 +341,7 @@ class VisionManager:
         return self._composer.current() if self._composer is not None else None
 
     def set_render_enabled(self, enabled: Optional[bool]) -> None:
-        """Turn display-frame composition on/off (``display_enabled``).
-
-        Args:
-            enabled: ``False`` stops rebuilding the composed frame entirely;
-                ``None`` keeps the current value (missing config key).
-
-        Context:
-            With the LCD disabled nothing consumes ``get_display_frame()``,
-            so the 10-16ms copy+redraw per rebuild window would be spent for
-            no reader. Turning it off also drops the capture sink, which
-            publishes the composed frame - a headless project that still
-            needs frames should read ``camera.last_raw`` directly instead.
-        """
+        """Enable or disable offscreen HUD rendering (``None`` leaves unchanged)."""
         if enabled is None or self._composer is None:
             return
         self._composer.set_enabled(bool(enabled))
@@ -301,20 +365,32 @@ class VisionManager:
         """Compose one frame per pipeline; the composer decides whether to."""
         if self._composer is None:
             return
-        ai_ok = self._ai is not None and self._ai.loaded
+        if self._model_manager is not None:
+            meta = self._model_manager.active_meta
+            ai_ok = meta is not None
+            labels = tuple(meta.labels) if meta is not None else ()
+        else:
+            ai_ok = self._ai is not None and self._ai.loaded
+            labels = tuple(getattr(self._ai, "labels", ()) or ())
         for pid, pipe in list(self._pipelines.items()):
             source = frame_for_display(pipe.camera)
             if source is None:
                 continue
             composed = self._composer.compose(
                 source,
-                self._view_state(pid, pipe, ai_ok),
+                self._view_state(pid, pipe, ai_ok, labels),
                 getattr(pipe.camera, "frame_serial", None),
             )
             if composed is not None:
                 self._maybe_push_capture(composed.frame)
 
-    def _view_state(self, pid: str, pipe: PipelineCamera, ai_ok: bool) -> ViewState:
+    def _view_state(
+        self,
+        pid: str,
+        pipe: PipelineCamera,
+        ai_ok: bool,
+        labels: Tuple[str, ...] = (),
+    ) -> ViewState:
         """Everything a layout needs from this pipeline, and nothing else."""
         result = pipe.last_results.get("ai_inference")
         detections: Tuple[Any, ...] = ()
@@ -331,7 +407,7 @@ class VisionManager:
             pipeline_id=pid,
             fps=self.get_pipeline_fps(pid),
             detections=detections,
-            labels=tuple(getattr(self._ai, "labels", ()) or ()),
+            labels=labels if labels else tuple(getattr(self._ai, "labels", ()) or ()),
             ai_ok=ai_ok,
             error_code=error_code,
             reconnecting=bool(getattr(pipe.camera, "is_reconnecting", False)),
@@ -363,11 +439,7 @@ class VisionManager:
             self._capture_sink(frame)
 
     def drain_results(self):
-        """Newest-wins result delivery: one Slot instead of a bounded deque.
-
-        Intermediate result sets are intentionally dropped - the control path
-        only ever needed the freshest snapshot (SCHED-03).
-        """
+        """Newest-wins result delivery: intermediate frames are intentionally dropped."""
         stamped = self._results_slot.load(self._results_seen_gen)
         if stamped is None:
             return []
@@ -395,6 +467,16 @@ class VisionManager:
             return pipe.disable_task(task_name)
         return False
 
+    def set_task_enabled(self, pipeline_id: str, task_name: str, enabled: bool) -> bool:
+        return self.enable_task(pipeline_id, task_name) if enabled else self.disable_task(pipeline_id, task_name)
+
+    def is_alive(self) -> bool:
+        return self._running and (self._process_thread is None or self._process_thread.is_alive())
+
+    def get_results(self, pipeline_id: str = "main") -> Dict[str, Any]:
+        pipe = self._pipelines.get(pipeline_id)
+        return dict(pipe.last_results) if pipe is not None else {}
+
     def set_processor_target(self, pipeline_id: str, task_name: str, color) -> None:
         pipe = self._pipelines.get(pipeline_id)
         if pipe:
@@ -404,6 +486,10 @@ class VisionManager:
 
     def get_pipeline(self, pipeline_id: str) -> Optional[PipelineCamera]:
         return self._pipelines.get(pipeline_id)
+
+    @property
+    def results_gen(self) -> int:
+        return self._results_gen
 
     def get_all_results(self) -> Dict[str, Dict]:
         return {

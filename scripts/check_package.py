@@ -179,31 +179,104 @@ def check(manifest: str | Path, root: str | Path) -> list[str]:
                         f"{entry} imports {module!r}, which does not exist"
                     )
 
-    problems.extend(_check_platform(manifest, root, listed))
+    problems.extend(_check_module_manifests(root, listed))
+    problems.extend(_check_project_config(manifest, root, listed))
     return sorted(set(problems))
 
 
-def _check_platform(manifest: Path, root: Path, listed: set[str]) -> list[str]:
-    """The platform package named by the config next to the manifest must ship.
+def _check_entrypoint_target(
+    source_label: str, entrypoint: str, root: Path, listed: set[str], *, require_local: bool = False
+) -> list[str]:
+    mod_path = entrypoint.split(":", 1)[0].strip()
+    if not mod_path:
+        return [f"{source_label} has empty entrypoint {entrypoint!r}"]
+    is_local = mod_path.split(".", 1)[0] in LOCAL_PREFIXES
+    if not is_local and not require_local:
+        return []
+    candidates = _candidates(root, mod_path, root)
+    if not candidates or any(c in listed for c in candidates):
+        return []
+    if any(_exists(root, c) for c in candidates):
+        return [f"{source_label} references {mod_path!r}, which is not listed"]
+    return [f"{source_label} references {mod_path!r}, which does not exist"]
 
-    ``machine.py`` imports it without a fallback, so a config that names a
-    platform the package does not carry fails at startup.
-    """
+
+def _check_module_manifests(root: Path, listed: set[str]) -> list[str]:
+    """Ensure entrypoints declared in listed ``module.yaml`` files ship too."""
+    import yaml
+
+    problems: list[str] = []
+    for entry in sorted(listed):
+        if not entry.endswith("/module.yaml") or not _exists(root, entry):
+            continue
+        meta = yaml.safe_load((root / entry).read_text(encoding="utf-8")) or {}
+        if not isinstance(meta, dict):
+            problems.append(f"{entry} is not a YAML mapping")
+            continue
+        entrypoint = str(meta.get("entrypoint") or "").strip()
+        if entrypoint:
+            problems.extend(
+                _check_entrypoint_target(entry, entrypoint, root, listed, require_local=True)
+            )
+    return problems
+
+
+def _check_project_config(manifest: Path, root: Path, listed: set[str]) -> list[str]:
+    """Validate platform, dynamic module entrypoints, and display.layout in project_config.yaml."""
     config = Path(manifest).parent.parent.parent / "project_config.yaml"
     if not config.exists():
         return []
     import yaml
 
     cfg = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+    if not isinstance(cfg, dict):
+        return []
+
+    problems: list[str] = []
     platform = cfg.get("platform")
-    if not platform:
-        return []
-    entry = f"framework/hal/platforms/{platform}/__init__.py"
-    if entry in listed:
-        return []
-    if not _exists(root, entry):
-        return [f"config names platform {platform!r}, which does not exist"]
-    return [f"config names platform {platform!r}, which is not listed"]
+    if platform:
+        entry = f"framework/hal/platforms/{platform}/__init__.py"
+        if entry not in listed:
+            if not _exists(root, entry):
+                problems.append(f"config names platform {platform!r}, which does not exist")
+            else:
+                problems.append(f"config names platform {platform!r}, which is not listed")
+
+    for mod_entry in cfg.get("modules") or []:
+        if not isinstance(mod_entry, dict) or not mod_entry.get("enabled", True):
+            continue
+        mod_id = str(mod_entry.get("id") or "").strip()
+        ep = str(mod_entry.get("entrypoint") or "").strip()
+        if ep:
+            problems.extend(
+                _check_entrypoint_target(f"project_config.yaml:modules[{mod_id}]", ep, root, listed)
+            )
+            continue
+        if not mod_id:
+            continue
+        yaml_rel = f"modules/{mod_id}/module.yaml"
+        if _exists(root, yaml_rel):
+            meta = yaml.safe_load((root / yaml_rel).read_text(encoding="utf-8")) or {}
+            platforms = meta.get("platforms") or []
+            if platform and platforms and platform not in platforms:
+                continue
+            if yaml_rel not in listed:
+                problems.append(f"project_config.yaml enables {mod_id!r}, but {yaml_rel} is not listed")
+            mod_ep = str(meta.get("entrypoint") or "").strip()
+            if mod_ep:
+                problems.extend(
+                    _check_entrypoint_target(yaml_rel, mod_ep, root, listed, require_local=True)
+                )
+
+    disp = cfg.get("display") or {}
+    if isinstance(disp, dict):
+        layout = str(disp.get("layout") or "").strip()
+        if ":" in layout:
+            problems.extend(
+                _check_entrypoint_target("project_config.yaml:display.layout", layout, root, listed)
+            )
+
+    return problems
 
 
 def main(argv: list[str]) -> int:

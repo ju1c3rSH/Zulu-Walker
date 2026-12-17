@@ -15,6 +15,8 @@ import numpy as np
 class VisionResult:
     """Hold the outcome of one vision task."""
 
+    __slots__ = ("task_name", "result_data", "success", "error_message", "error_code")
+
     def __init__(
         self,
         task_name: str,

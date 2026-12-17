@@ -2,10 +2,17 @@ from __future__ import annotations
 
 import importlib
 import logging
+from pathlib import Path
 import time
 from typing import Callable, Dict, Optional
 
 from framework.hal import Machine
+from framework.runtime.descriptor import DomainContext, ModuleDescriptor, RuntimeModule
+from framework.runtime.loader import (
+    discover_module_descriptor,
+    filter_by_platform,
+    instantiate_module,
+)
 from utils.log_util import log_print, perf_enabled, perf_interval_s
 from utils.thread_cpu import thread_cpu
 
@@ -58,7 +65,7 @@ def supports_platform(module_or_cls, platform: Optional[str]) -> bool:
 
 
 class ModuleManager:
-    MAIN_LOOP_DELAY = 0.002
+    MAIN_LOOP_DELAY = 0.005
 
     def __init__(
         self,
@@ -72,12 +79,19 @@ class ModuleManager:
         self._event_bus = event_bus
         self.modules: Dict[str, object] = {}
         self._loop_methods: Dict[str, callable] = {}
+        self._stop_methods: Dict[str, callable] = {}
         self._running = True
         self._wdt_feed = wdt_feed or (lambda: None)
         self._wdt_count = 0
+        self._coord_err_last = 0.0
         self._exit_check = exit_check
         if wdt_feed is not None:
             module_init_kwargs.setdefault('wdt_feed', wdt_feed)
+        cfg = module_init_kwargs.get("config")
+        raw_delay = cfg.get("main_loop_delay_s") if isinstance(cfg, dict) else None
+        self._main_loop_delay_override = (
+            max(0.0, float(raw_delay)) if raw_delay is not None else None
+        )
         self._module_init_kwargs = module_init_kwargs
 
     def register(self, name: str) -> bool:
@@ -91,13 +105,26 @@ class ModuleManager:
 
     def load(self, name: str) -> bool:
         try:
+            platform_name = getattr(self._machine, "platform", None)
+            modules_dir = Path(__file__).resolve().parents[1] / "modules"
+            if (modules_dir / name / "module.yaml").is_file():
+                desc = discover_module_descriptor(name, modules_dir=modules_dir)
+                if not filter_by_platform([desc], platform_name):
+                    logger.info(
+                        "Module '%s' skipped on platform '%s' (module.yaml platforms=%s)",
+                        name,
+                        platform_name,
+                        desc.platforms,
+                    )
+                    return True
+
             full_name = f"modules.{name}"
             mod = importlib.import_module(full_name)
-            if not supports_platform(mod, getattr(self._machine, "platform", None)):
+            if not supports_platform(mod, platform_name):
                 logger.info(
                     "Module '%s' skipped on platform '%s' (declares PLATFORMS=%s)",
                     name,
-                    getattr(self._machine, "platform", None),
+                    platform_name,
                     getattr(mod, "PLATFORMS", None),
                 )
                 return True
@@ -108,8 +135,34 @@ class ModuleManager:
                 mod.start()
             if hasattr(mod, "loop"):
                 self._loop_methods[name] = mod.loop
+            if hasattr(mod, "stop"):
+                self._stop_methods[name] = mod.stop
             return True
-        except Exception as e:
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return False
+
+    def load_runtime_module(self, descriptor: ModuleDescriptor, ctx: DomainContext) -> bool:
+        """Instantiate, setup, start, and register a ``RuntimeModule``."""
+        try:
+            platform_name = getattr(self._machine, "platform", None)
+            if not filter_by_platform([descriptor], platform_name):
+                logger.info(
+                    "Module '%s' skipped on platform '%s' (platforms=%s)",
+                    descriptor.name,
+                    platform_name,
+                    descriptor.platforms,
+                )
+                return True
+            instance: RuntimeModule = instantiate_module(descriptor)
+            instance.setup(ctx)
+            instance.start()
+            self.modules[descriptor.name] = instance
+            self._loop_methods[descriptor.name] = instance.step
+            self._stop_methods[descriptor.name] = instance.stop
+            return True
+        except Exception:
             import traceback
             traceback.print_exc()
             return False
@@ -118,12 +171,6 @@ class ModuleManager:
         return self.modules.get(name)
 
     def run_main_loop(self, coordinator=None, tick_callback=None, display_callback: Optional[Callable] = None) -> None:
-        try:
-            from utils.cpu_affinity import bind_current_thread
-            bind_current_thread("main_loop")
-        except ImportError:
-            pass
-
         perf = _mainloop_perf()
 
         while self._running:
@@ -154,7 +201,7 @@ class ModuleManager:
                         coordinator.loop()
                     except Exception:
                         now = time.monotonic()
-                        if now - getattr(self, "_coord_err_last", 0.0) >= 1.0:
+                        if now - self._coord_err_last >= 1.0:
                             self._coord_err_last = now
                             logger.exception("coordinator.loop() failed")
                     if perf is not None:
@@ -177,8 +224,6 @@ class ModuleManager:
                     if perf is not None:
                         perf["disp"] += time.perf_counter() - _t
 
-                # Platform-provided predicate (ARCH-06): the framework never
-                # imports a concrete platform to learn how "exit" looks.
                 if self._exit_check and self._exit_check():
                     break
 
@@ -188,7 +233,12 @@ class ModuleManager:
                     perf["n"] += 1
                     _mainloop_perf_flush(perf)
 
-                time.sleep(self.MAIN_LOOP_DELAY)
+                delay = (
+                    self._main_loop_delay_override
+                    if self._main_loop_delay_override is not None
+                    else self.MAIN_LOOP_DELAY
+                )
+                time.sleep(delay)
             except KeyboardInterrupt:
                 break
             except Exception:
@@ -200,12 +250,12 @@ class ModuleManager:
 
     def stop_all(self) -> None:
         self._running = False
-        for name, mod in self.modules.items():
-            if hasattr(mod, "stop"):
-                try:
-                    mod.stop()
-                except Exception:
-                    ...
+        for name, stop_fn in list(self._stop_methods.items()):
+            try:
+                stop_fn()
+            except Exception:
+                logger.exception("Module '%s' stop() failed", name)
+        self._stop_methods.clear()
         self._loop_methods.clear()
         if self._machine:
             self._machine.close()

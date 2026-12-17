@@ -36,26 +36,12 @@ class MaixCam1Display:
 
     @staticmethod
     def _open():
-        attempts = 0
-        attempts += 1
         try:
-            with boot_stage("disp.open:L1(open=True)"):
+            with boot_stage("disp.open"):
                 return maix.display.Display(open=True)
-        except TypeError:
-            pass
         except Exception as e:
-            logger.warning("Display(open=True) failed: %s", e)
-        attempts += 1
-        try:
-            with boot_stage("disp.open:L2(())"):
-                return maix.display.Display()
-        except Exception as e:
-            logger.error("Display() failed: %s", e)
+            logger.error("Display(open=True) failed: %s", e)
             return None
-        finally:
-            if attempts > 1:
-                from utils.log_util import log_print
-                log_print(f"[CAM1] display.attempts={attempts}  <-- 降级重试")
 
     def show(self, frame) -> bool:
         """Display one frame.
@@ -69,7 +55,8 @@ class MaixCam1Display:
         try:
             err = self._disp.show(frame)
             return err == maix.err.Err.ERR_NONE
-        except Exception:
+        except Exception as e:
+            logger.warning("Display show failed: %s", e)
             return False
 
     def width(self) -> int:
@@ -77,19 +64,21 @@ class MaixCam1Display:
         resize(0, 0) would fail."""
         try:
             return self._disp.width() or _FALLBACK_W
-        except Exception:
+        except Exception as e:
+            logger.warning("Display width failed: %s", e)
             return _FALLBACK_W
 
     def height(self) -> int:
         try:
             return self._disp.height() or _FALLBACK_H
-        except Exception:
+        except Exception as e:
+            logger.warning("Display height failed: %s", e)
             return _FALLBACK_H
 
     def close(self) -> None:
         if self._disp is not None:
             try:
                 self._disp.close()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning("Display close failed: %s", e)
             self._disp = None

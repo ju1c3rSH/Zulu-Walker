@@ -9,6 +9,7 @@
 # falls back to another one silently.
 
 platform: linux                  # desktop hosts use the linux platform package (cv2 + pyserial)
+runtime_mode: "auto"             # "thread" | "process" | "auto"
 
 debug_console_enabled: true     # no Rich TUI on the desktop; the OpenCV window is the view
 display_enabled: true            # keep the display path alive

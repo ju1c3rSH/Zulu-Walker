@@ -1,23 +1,8 @@
-"""A cv2 window used as the device panel, plus the sink and input adapters.
+"""OpenCV window, threadless ``CvWindowSink``, and ``CvMouseSource``.
 
-One object owns the window: cv2 routes keyboard, mouse and the close request
-through the same ``pollKey`` call, so splitting them across a sink and a
-source would mean two owners and half the events staying unread.
-
-Two measurements shape the design (640x480, OpenCV 5.1, WIN32UI):
-
-* ``cv2.waitKey(1)`` costs ~15.5 ms per call - it sleeps until the next event.
-  ``pollKey()`` returns at once, so the loop pumps with ``pollKey`` every tick
-  and never stalls on the GUI.
-* ``imshow`` into a ``WINDOW_NORMAL`` window rescaled every frame costs
-  ~7.4 ms; pre-scaling into a buffer and showing it 1:1 into a
-  ``WINDOW_AUTOSIZE`` window costs ~1.1 ms. The window is therefore fixed at
-  ``panel x scale`` and never resized by the user.
-
-Presentation and input are deliberately separate objects over the same window:
-``CvWindowSink`` satisfies the FrameSink contract, ``CvMouseSource`` satisfies
-InputSource. Exit is a ``Cmd("EXIT")`` - never a ``show()`` return value, which
-``MaixLcdSink`` discards (framework/hal/sink.py:139).
+Measurements (640x480, OpenCV 5.1 Win32): ``cv2.waitKey(1)`` blocks ~15.5 ms so
+``pollKey()`` is used instead; ``imshow`` into pre-scaled ``WINDOW_AUTOSIZE``
+takes ~1.1 ms vs ~7.4 ms for ``WINDOW_NORMAL``.
 """
 
 from __future__ import annotations
