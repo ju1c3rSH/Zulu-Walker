@@ -129,7 +129,8 @@ def _vision_worker_main(params: dict[str, Any]) -> None:
         _apply_worker_observability(cfg)
 
         machine = Machine.create(config_path, role="vision")
-        configure_opencv_threads()
+        opencv_threads = (cfg.get("cpu_affinity") or {}).get("opencv_threads") if isinstance(cfg, dict) else None
+        configure_opencv_threads(opencv_threads)
 
         result_shm = ShmResultSlot(name=result_shm_name, create=False)
         if frame_shm_name:

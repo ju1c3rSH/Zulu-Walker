@@ -247,7 +247,6 @@ class LinuxCamera:
             )
 
     def _capture_loop(self) -> None:
-        self._bind_capture_cores()
         while self._running:
             if self._cap is None:
                 time.sleep(0.01)
@@ -311,13 +310,6 @@ class LinuxCamera:
             except Exception as e:
                 self._reconnect_attempt += 1
                 log_print(f"[ERROR] [Camera:{self._camera_id}] reconnect failed: {type(e).__name__}: {e}")
-
-    def _bind_capture_cores(self) -> None:
-        try:
-            from utils.cpu_affinity import bind_current_thread
-            bind_current_thread("camera_capture")
-        except ImportError:
-            pass
 
     def read(self) -> Optional[np.ndarray]:
         try:

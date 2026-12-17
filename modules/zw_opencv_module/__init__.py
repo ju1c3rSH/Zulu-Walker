@@ -11,14 +11,12 @@ _legacy_shim: Optional[Any] = None
 _running: bool = False
 
 
-def configure_opencv_threads() -> None:
+def configure_opencv_threads(threads: Optional[int] = None) -> None:
     import cv2
-    from utils.cpu_affinity import get_config as get_cpu_affinity_config
 
-    _cpu_cfg = get_cpu_affinity_config()
-    threads = _cpu_cfg.opencv_threads if (_cpu_cfg and _cpu_cfg.opencv_threads > 0) else 1
+    n = int(threads) if threads is not None and int(threads) > 0 else 1
     try:
-        cv2.setNumThreads(threads)
+        cv2.setNumThreads(n)
     except Exception:
         pass
 
@@ -33,7 +31,9 @@ def init(machine: Machine, event_bus=None, wdt_feed=None, vision_proxy=None, **k
 
     from .vision_manager import VisionManager, _LegacyCameraManagerShim
 
-    configure_opencv_threads()
+    cfg = kwargs.get("config") or {}
+    threads = (cfg.get("cpu_affinity") or {}).get("opencv_threads") if isinstance(cfg, dict) else None
+    configure_opencv_threads(threads)
 
     config_path = os.path.join(_module_dir, "config", "vision_config.yaml")
     _vision_manager = VisionManager(

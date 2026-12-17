@@ -124,12 +124,6 @@ class ModuleManager:
         return self.modules.get(name)
 
     def run_main_loop(self, coordinator=None, tick_callback=None, display_callback: Optional[Callable] = None) -> None:
-        try:
-            from utils.cpu_affinity import bind_current_thread
-            bind_current_thread("main_loop")
-        except ImportError:
-            pass
-
         perf = _mainloop_perf()
 
         while self._running:

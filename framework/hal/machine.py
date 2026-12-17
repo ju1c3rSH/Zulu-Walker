@@ -14,10 +14,6 @@ from framework.hal.interface import AIInference, Battery, Display, Uart
 if TYPE_CHECKING:
     from framework.ai.manager import ModelManager
 try:
-    from utils.cpu_affinity import configure as configure_cpu_affinity
-except ImportError:
-    def configure_cpu_affinity(cfg): pass
-try:
     from utils.boot_timing import BootTimer
 except ImportError:
     BootTimer = None
@@ -189,8 +185,6 @@ class Machine:
                 "baudrate": uart_defaults.get("baudrate", 921600),
             }
             ai_config = cfg.get("ai")
-            cpu_affinity_cfg = cfg.get("cpu_affinity")
-            configure_cpu_affinity(cpu_affinity_cfg)
 
         if bt:
             bt.mark("config")

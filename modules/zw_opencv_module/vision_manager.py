@@ -224,9 +224,6 @@ class VisionManager:
         return any_fresh
 
     def _process_loop(self) -> None:
-        from utils.cpu_affinity import bind_current_thread
-        bind_current_thread("vision_processing")
-
         while self._running:
             try:
                 self._wdt_feed()

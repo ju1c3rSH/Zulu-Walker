@@ -68,13 +68,7 @@ class CameraStream:
         """Total frames dropped due to queue overflow."""
         return self._frames_dropped
 
-    def _bind_capture_cores(self):
-        from utils.cpu_affinity import bind_current_thread
-        bind_current_thread("camera_capture")
-
     def _update(self):
-        self._bind_capture_cores()
-
         while self.running:
             ret, frame = self.cap.read()
             if not ret:
