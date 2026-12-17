@@ -4,12 +4,13 @@ from dataclasses import dataclass, field
 import importlib
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 import yaml
 
 from framework.hal.camera_hub import CameraHub
 from framework.hal.interface import AIInference, Battery, Display, Uart
+from framework.runtime.resources import validate_resource_names
 
 if TYPE_CHECKING:
     from framework.ai.manager import ModelManager
@@ -148,43 +149,78 @@ class Machine:
         self.battery = battery
 
     @classmethod
-    def create(cls, config_path: str = "project_config.yaml", role: str = "all") -> "Machine":
-        """Build a Machine from config, marking each slow stage on stdout.
+    def _role_resources(cls, role: str, has_panel: bool) -> tuple[str, ...]:
+        if role == "all":
+            return (
+                "cameras",
+                "ai",
+                "canvas",
+                "display",
+                "uart",
+                "battery",
+                "sysinfo",
+                "exit_check",
+            )
+        if role == "control":
+            return ("uart", "battery", "sysinfo", "exit_check")
+        if role == "vision":
+            if has_panel:
+                return ("cameras", "ai", "canvas")
+            return ("cameras", "ai", "canvas", "display")
+        raise ValueError(f"Invalid Machine role={role!r}; expected {_VALID_ROLES}")
 
-        Args:
-            config_path: YAML config; missing file falls back to maixcam2 defaults.
-            role: Assembly scope: ``"all"`` (thread mode), ``"control"``
-                (parent skips cameras/AI/canvas/board display), or ``"vision"``
-                (child skips UART/battery/sysinfo).
-        """
+    @classmethod
+    def create(cls, config_path: str = "project_config.yaml", role: str = "all") -> "Machine":
+        """Build a Machine from config using legacy ``role`` scope."""
         if role not in _VALID_ROLES:
             raise ValueError(f"Invalid Machine role={role!r}; expected {_VALID_ROLES}")
-        init_control = role in ("all", "control")
-        init_vision = role in ("all", "vision")
 
-        bt = BootTimer("machine") if BootTimer else None
         path = Path(config_path)
-        display_enabled = True
         if not path.exists():
             logger.warning("%s not found, using platform=maixcam2 defaults", config_path)
-            platform = "maixcam2"
-            cameras_config = []
-            uart_config = {"port": "/dev/ttyS1", "baudrate": 921600}
-            ai_config = None
+            cfg: dict[str, Any] = {}
         else:
             with open(path) as f:
                 cfg = yaml.safe_load(f) or {}
             resolve_runtime_mode(cfg)
             parse_process_config(cfg)
-            platform = cfg.get("platform", "maixcam2")
-            display_enabled = bool(cfg.get("display_enabled", True))
-            cameras_config = cfg.get("cameras", [])
-            uart_defaults = cfg.get("uart_defaults", {})
-            uart_config = {
-                "port": uart_defaults.get("port", "/dev/ttyS1"),
-                "baudrate": uart_defaults.get("baudrate", 921600),
-            }
-            ai_config = cfg.get("ai")
+
+        platform = cfg.get("platform", "maixcam2")
+        platform_mod = importlib.import_module(f"framework.hal.platforms.{platform}")
+        has_panel = callable(getattr(platform_mod, "create_panel", None))
+        resources = cls._role_resources(role, has_panel)
+        return cls.create_for_domain(config_path, resources=resources, cfg=cfg)
+
+    @classmethod
+    def create_for_domain(
+        cls,
+        config_path: str = "project_config.yaml",
+        resources: Iterable[str] = (),
+        *,
+        cfg: Optional[dict[str, Any]] = None,
+    ) -> "Machine":
+        """Build a Machine initializing only the HAL resources owned by a domain."""
+        owned = set(validate_resource_names(resources, owner="domain"))
+
+        bt = BootTimer("machine") if BootTimer else None
+        if cfg is None:
+            path = Path(config_path)
+            if not path.exists():
+                logger.warning("%s not found, using platform=maixcam2 defaults", config_path)
+                cfg = {}
+            else:
+                with open(path) as f:
+                    cfg = yaml.safe_load(f) or {}
+
+        platform = cfg.get("platform", "maixcam2")
+        display_enabled = bool(cfg.get("display_enabled", True))
+        cameras_config = cfg.get("cameras", [])
+        uart_defaults = cfg.get("uart_defaults", {})
+        uart_config = {
+            "port": uart_defaults.get("port", "/dev/ttyS1"),
+            "baudrate": uart_defaults.get("baudrate", 921600),
+        }
+        ai_config = cfg.get("ai")
 
         if bt:
             bt.mark("config")
@@ -192,20 +228,38 @@ class Machine:
 
         hub = CameraHub.init_instance(platform)
 
-        exit_factory = getattr(platform_mod, "create_exit_check", None) if init_control else None
+        exit_factory = (
+            getattr(platform_mod, "create_exit_check", None)
+            if "exit_check" in owned
+            else None
+        )
         exit_check = exit_factory() if callable(exit_factory) else None
-        source_resolver = getattr(platform_mod, "resolve_camera_source", None) if init_vision else None
-        canvas_factory = getattr(platform_mod, "create_canvas", None) if init_vision else None
+
+        source_resolver = (
+            getattr(platform_mod, "resolve_camera_source", None)
+            if "cameras" in owned
+            else None
+        )
+        canvas_factory = (
+            getattr(platform_mod, "create_canvas", None)
+            if "canvas" in owned
+            else None
+        )
         if not callable(canvas_factory):
             canvas_factory = None
-        sysinfo_factory = getattr(platform_mod, "create_sys_info", None) if init_control else None
+
+        sysinfo_factory = (
+            getattr(platform_mod, "create_sys_info", None)
+            if "sysinfo" in owned
+            else None
+        )
         try:
             sys_info = sysinfo_factory() if callable(sysinfo_factory) else None
         except Exception as e:
             logger.warning("SysInfo unavailable: %s", e)
             sys_info = None
 
-        if init_vision:
+        if "cameras" in owned:
             for cam_cfg in cameras_config:
                 cid = cam_cfg.get("camera_id", str(cam_cfg.get("source", "")))
                 raw_source = cam_cfg["source"]
@@ -232,22 +286,16 @@ class Machine:
         if bt:
             bt.mark("cameras")
 
-        has_panel = callable(getattr(platform_mod, "create_panel", None))
-        if role == "all":
-            display = platform_mod.create_display() if display_enabled else None
-        elif role == "vision":
-            display = (
-                platform_mod.create_display()
-                if (display_enabled and not has_panel)
-                else None
-            )
-        else:
-            display = None
-        if display_enabled and role == "all" and display is None:
+        display = (
+            platform_mod.create_display()
+            if ("display" in owned and display_enabled)
+            else None
+        )
+        if "display" in owned and display_enabled and display is None:
             logger.info("Display disabled or unavailable")
 
         uart = None
-        if init_control:
+        if "uart" in owned:
             try:
                 uart = platform_mod.create_uart(**uart_config)
             except Exception as e:
@@ -255,7 +303,11 @@ class Machine:
                 uart = None
 
         battery: Optional[Battery] = None
-        battery_factory = getattr(platform_mod, "create_battery", None) if init_control else None
+        battery_factory = (
+            getattr(platform_mod, "create_battery", None)
+            if "battery" in owned
+            else None
+        )
         if callable(battery_factory):
             try:
                 battery = battery_factory()
@@ -263,10 +315,9 @@ class Machine:
                 logger.warning("Battery creation failed (non-fatal): %s", e)
                 battery = None
 
-        # --- AI initialization ---
         ai: Optional[AIInference] = None
         model_manager: Optional["ModelManager"] = None
-        if init_vision and ai_config is not None:
+        if "ai" in owned and ai_config is not None:
             backend_id = str(ai_config.get("backend") or "").strip()
             engine_id = str(ai_config.get("engine") or "").strip()
             if backend_id:
