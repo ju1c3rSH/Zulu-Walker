@@ -129,7 +129,7 @@ def test_a_press_outside_the_buttons_does_not_stop_the_panel():
 
 def test_the_app_turns_detections_into_hits():
     """The app hands the panel frame-space boxes with a readable label."""
-    from app.main import _hits_of
+    from modules.zw_desktop_panel.module import _hits_of
 
     detections = [
         Detection(x=10, y=20, w=30, h=40, class_id=2, score=0.75, label="car"),
@@ -146,7 +146,7 @@ def test_the_app_turns_detections_into_hits():
 
 def test_the_app_reports_the_ai_fault_in_the_alert_bar():
     """A failed inference must be visible, not look like an empty scene."""
-    from app.main import _panel_content
+    from modules.zw_desktop_panel.module import _panel_content
 
     class _Result:
         success = False
@@ -180,17 +180,18 @@ def test_the_app_reports_the_ai_fault_in_the_alert_bar():
 
 
 def test_the_exit_check_follows_the_panel():
-    """The main loop stops when the panel says so."""
-    from app.main import _exit_check
+    from framework.runtime import DomainContext
+    from modules.zw_desktop_panel import DesktopPanelModule
 
     class _Panel:
         exit_requested = False
 
     panel = _Panel()
-    check = _exit_check(object(), panel)
-    assert check() is False
+    mod = DesktopPanelModule(panel=panel)
+    mod.setup(DomainContext(domain_name="core", machine=object()))
+    assert mod.exit_requested is False
     panel.exit_requested = True
-    assert check() is True
+    assert mod.exit_requested is True
 
 
 def test_the_platform_offers_the_panel_only_when_a_window_opened():
@@ -202,7 +203,7 @@ def test_the_platform_offers_the_panel_only_when_a_window_opened():
 
 def test_the_device_platform_has_no_panel():
     """The device keeps its LCD path: no panel hook, no window."""
-    from app.main import _panel_of
+    from modules.zw_desktop_panel.module import _create_panel as _panel_of
 
     class _Machine:
         platform = "maixcam2"
@@ -217,7 +218,7 @@ def test_the_frame_is_taken_from_the_camera_of_the_pipeline():
     so asking the hub for the pipeline id finds nothing and the panel would
     show black while the boxes are still drawn.
     """
-    from app.main import _panel_content
+    from modules.zw_desktop_panel.module import _panel_content
 
     frame = np.full((480, 640, 3), (7, 8, 9), np.uint8)
 
@@ -281,7 +282,7 @@ def test_panel_needs_compose_gates_unchanged_state_and_bypasses_on_press():
 
 
 def test_build_tick_disables_vm_render_and_skips_redundant_panel_compose():
-    from app.main import _build_tick
+    from modules.zw_desktop_panel import build_panel_tick
 
     frame = _frame(PANEL_W, PANEL_H)
     panel = DesktopPanel(
@@ -347,7 +348,7 @@ def test_build_tick_disables_vm_render_and_skips_redundant_panel_compose():
         camera_hub = None
         display = None
 
-    tick = _build_tick(_Manager(), _Machine(), {}, panel=panel)
+    tick = build_panel_tick(_Machine(), {}, panel=panel, vision_manager=vm)
     assert vm.render_enabled is False
 
     tick()

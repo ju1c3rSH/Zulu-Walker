@@ -1,3 +1,4 @@
+from .bootstrap import run_application
 from .channels import (
     ChannelRegistry,
     CmdReceiver,
@@ -31,6 +32,7 @@ from .resources import (
     validate_module_resources,
     validate_resource_names,
 )
+from .runner import DomainRunner
 from .spec import ChannelKind, ChannelSpec, DomainSpec, LinkSpec, RuntimePlan
 from .supervisor import DomainSupervisor
 from .topology import TopologyError, TopologyPlan, validate_topology
@@ -44,6 +46,7 @@ __all__ = [
     "CmdReceiver",
     "CmdSender",
     "DomainContext",
+    "DomainRunner",
     "DomainSpec",
     "DomainSupervisor",
     "DomainThreadRunner",
@@ -73,6 +76,7 @@ __all__ = [
     "domain_worker_main",
     "filter_by_platform",
     "instantiate_module",
+    "run_application",
     "sort_by_depends_on",
     "validate_domain_resources",
     "validate_module_resources",
