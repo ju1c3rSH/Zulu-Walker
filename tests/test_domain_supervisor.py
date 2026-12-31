@@ -54,7 +54,7 @@ def _write_configs(tmp_path, *, domain_mode: str = "process", display_remote: bo
         "    channels:\n"
         "      det_results:\n"
         "        kind: slot\n"
-        "        codec: auto\n"
+        "        codec: json\n"
         "        bytes: 4096\n"
         "      preview_frm:\n"
         "        kind: frame_slot\n"

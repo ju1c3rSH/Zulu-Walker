@@ -266,3 +266,20 @@ def test_repository_tree_passes_the_isolation_check():
 
 def test_repository_tree_is_clean_under_the_checker_api():
     assert checker.scan(REPO_ROOT / "framework") == []
+
+
+def test_framework_importing_modules_is_flagged(tmp_path):
+    root = _tree(tmp_path)
+    _write(root, "framework/ipc/bad.py", "from modules.zw_opencv_module import ipc_codec\n")
+    assert _violations(root) == [
+        "framework/ipc/bad.py:1: from modules.zw_opencv_module import ipc_codec"
+    ]
+
+
+def test_framework_importing_app_or_apps_is_flagged(tmp_path):
+    root = _tree(tmp_path)
+    _write(root, "framework/runtime/bad.py", "import app.main\nimport apps.demo\n")
+    assert _violations(root) == [
+        "framework/runtime/bad.py:1: import app.main",
+        "framework/runtime/bad.py:2: import apps.demo",
+    ]

@@ -11,7 +11,7 @@ from framework.slot import Slot
 
 
 def _load_codec(codec_spec: str) -> Optional[SlotCodec[Any]]:
-    if not codec_spec or codec_spec in ("auto", "json", "bytes"):
+    if codec_spec in ("json", "bytes"):
         return None
     mod_path, sep, attr = codec_spec.partition(":")
     if not sep or not attr:
@@ -56,7 +56,7 @@ class InProcessSlotChannel:
 class ShmSlotChannel:
     """Cross-process ``ShmSeqLockSlot`` wrapper with late-bindable ``SlotCodec``."""
 
-    def __init__(self, shm_slot: Any, *, codec_spec: str = "auto") -> None:
+    def __init__(self, shm_slot: Any, *, codec_spec: str = "json") -> None:
         self._shm = shm_slot
         loaded = _load_codec(codec_spec)
         if loaded is not None:
@@ -77,6 +77,9 @@ class ShmSlotChannel:
     def read(self, seen_seq: int = 0) -> Optional[ShmSnapshot[Any]]:
         return self._shm.read(seen_seq=seen_seq)
 
+    def latest(self) -> Optional[ShmSnapshot[Any]]:
+        return self._shm.latest()
+
     def close(self, *, unlink: bool = False) -> None:
         self._shm.close(unlink=unlink)
 
@@ -85,20 +88,29 @@ class InProcessFrameChannel:
     """In-memory frame mailbox matching ``ShmDoubleBufferSlot.write_frame/read_frame``."""
 
     def __init__(self) -> None:
-        self._slot: Slot[tuple[int, Any]] = Slot()
+        self._slot: Slot[tuple[int, int, Any]] = Slot()
 
-    def write_frame(self, frame: Any, frame_serial: int) -> bool:
+    def write_frame(self, frame: Any, frame_serial: int, *, pixfmt: int = 0) -> int:
         if frame is None:
-            return False
-        self._slot.publish((int(frame_serial), frame))
-        return True
+            raise ValueError("Frame must not be None")
+        fmt = int(pixfmt)
+        if not (0 <= fmt <= 0xFF):
+            raise ValueError(f"pixfmt must be in [0, 255], got {pixfmt!r}")
+        return self._slot.publish((int(frame_serial), fmt, frame))
 
-    def read_frame(self, seen_seq: int = 0) -> Optional[tuple[int, int, Any]]:
+    def read_frame_with_fmt(self, seen_seq: int = 0) -> Optional[tuple[int, int, int, Any]]:
         stamped = self._slot.load(seen_seq)
         if stamped is None:
             return None
-        frame_serial, frame = stamped.value
-        return (stamped.gen, frame_serial, frame)
+        frame_serial, pixfmt, frame = stamped.value
+        return (stamped.gen, frame_serial, pixfmt, frame)
+
+    def read_frame(self, seen_seq: int = 0) -> Optional[tuple[int, int, Any]]:
+        res = self.read_frame_with_fmt(seen_seq=seen_seq)
+        if res is None:
+            return None
+        seq, frame_serial, _pixfmt, frame = res
+        return (seq, frame_serial, frame)
 
     def close(self, *, unlink: bool = False) -> None:
         pass
@@ -131,8 +143,8 @@ class InProcessEventBridge:
         if self._allowlist is not None:
             name = event if isinstance(event, str) else type(event).__name__
             if name not in self._allowlist:
-                return False
-        if self._bus is not None:
-            self._bus.publish(event)
-            return True
-        return False
+                raise ValueError(f"Event {name!r} is not in allowlist")
+        if self._bus is None:
+            raise ValueError("InProcessEventBridge has no bound event_bus")
+        self._bus.publish(event)
+        return True

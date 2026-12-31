@@ -12,7 +12,7 @@ ChannelKind = Literal["slot", "frame_slot", "cmd_queue", "event_bridge"]
 class ChannelSpec:
     name: str
     kind: ChannelKind
-    codec: str = "auto"
+    codec: str = "json"
     bytes: int = 4096
     max_bytes: int = 1280 * 720 * 3
     maxlen: int = 64

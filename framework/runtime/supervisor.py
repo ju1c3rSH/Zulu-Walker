@@ -72,7 +72,8 @@ class _ProcessDomainHandle:
             if ch_spec.enabled_when and not self._condition_flags.get(ch_spec.enabled_when, False):
                 continue
             if ch_spec.kind == "slot":
-                shm = ShmSeqLockSlot(size=ch_spec.bytes, codec=ch_spec.codec, create=True)
+                base_codec = ch_spec.codec if ch_spec.codec in ("json", "bytes") else "bytes"
+                shm = ShmSeqLockSlot(size=ch_spec.bytes, codec=base_codec, create=True)
                 self._owned_shms.append(shm)
                 self.channels[ch_name] = ShmSlotChannel(shm, codec_spec=ch_spec.codec)
                 worker_channel_descriptors.append({
@@ -186,7 +187,11 @@ class _ProcessDomainHandle:
     def stop(self) -> None:
         self._started = False
         if self._ctl_send is not None:
-            self._ctl_send.send_control("SHUTDOWN")
+            if self._proc is not None and self._proc.is_alive():
+                try:
+                    self._ctl_send.send_control("SHUTDOWN")
+                except (BrokenPipeError, EOFError, OSError):
+                    pass
             self._ctl_send.close()
             self._ctl_send = None
         if self._proc is not None:

@@ -61,7 +61,7 @@ def _parse_channels(raw_channels: Any, domain_name: str) -> dict[str, ChannelSpe
         parsed[str(ch_name)] = ChannelSpec(
             name=str(ch_name),
             kind=kind,  # type: ignore[arg-type]
-            codec=str(raw.get("codec", "auto")),
+            codec=str(raw.get("codec", "json")),
             bytes=max(64, int(raw.get("bytes", 4096))),
             max_bytes=max(4096, int(raw.get("max_bytes", 1280 * 720 * 3))),
             maxlen=max(1, int(raw.get("maxlen", 64))),
@@ -170,7 +170,7 @@ def _legacy_to_domains(
             runtime=vision_runtime,
             resources=tuple(vision_resources_list),
             channels={
-                "det_results": ChannelSpec(name="det_results", kind="slot", codec="auto", bytes=4096),
+                "det_results": ChannelSpec(name="det_results", kind="slot", codec="json", bytes=4096),
                 "preview_frm": ChannelSpec(
                     name="preview_frm",
                     kind="frame_slot",
