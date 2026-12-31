@@ -3,6 +3,8 @@ from .camera import MockCamera
 from .display import MockDisplay
 from .uart import MockUart
 
+SUPPORTS_PROCESS = True
+
 
 def create_camera(source, width: int = 640, height: int = 480, **kwargs) -> MockCamera:
     camera_id = kwargs.pop("camera_id", str(source))

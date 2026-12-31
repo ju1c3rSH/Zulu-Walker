@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from framework.runtime.descriptor import IsolationMode, ModuleDescriptor
 
@@ -16,8 +16,14 @@ class ChannelSpec:
     bytes: int = 4096
     max_bytes: int = 1280 * 720 * 3
     maxlen: int = 64
-    enabled_when: Optional[str] = None
     events: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LinkSpec:
+    channel: str
+    writers: tuple[str, ...]
+    readers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,5 +46,5 @@ class RuntimePlan:
     platform: str
     domains: dict[str, DomainSpec]
     modules_by_domain: dict[str, list[ModuleDescriptor]]
-    raw_config: dict[str, Any] = field(default_factory=dict)
-    condition_flags: dict[str, bool] = field(default_factory=dict)
+    raw_config: dict[str, Any]
+    links: tuple[LinkSpec, ...] = ()

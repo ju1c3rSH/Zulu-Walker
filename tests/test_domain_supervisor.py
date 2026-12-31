@@ -56,11 +56,14 @@ def _write_configs(tmp_path, *, domain_mode: str = "process", display_remote: bo
         "        kind: slot\n"
         "        codec: json\n"
         "        bytes: 4096\n"
-        "      preview_frm:\n"
-        "        kind: frame_slot\n"
-        "        enabled_when: display_remote\n"
-        "        max_bytes: 327680\n"
-        "      det_cmd:\n"
+        + (
+            "      preview_frm:\n"
+            "        kind: frame_slot\n"
+            "        max_bytes: 327680\n"
+            if display_remote
+            else ""
+        )
+        + "      det_cmd:\n"
         "        kind: cmd_queue\n"
         "        maxlen: 64\n"
         "      det_events:\n"
@@ -69,13 +72,29 @@ def _write_configs(tmp_path, *, domain_mode: str = "process", display_remote: bo
         "  - id: zw_battery_module\n"
         "    domain: core\n"
         "  - id: zw_opencv_module\n"
-        "    domain: perception\n",
+        "    domain: perception\n"
+        "links:\n"
+        "  - channel: det_results\n"
+        "    writers: zw_opencv_module\n"
+        "    readers: core\n"
+        + (
+            "  - channel: preview_frm\n"
+            "    writers: zw_opencv_module\n"
+            "    readers: core\n"
+            if display_remote
+            else ""
+        )
+        + "  - channel: det_cmd\n"
+        "    writers: core\n"
+        "    readers: zw_opencv_module\n"
+        "  - channel: det_events\n"
+        "    writers: zw_opencv_module\n",
         encoding="utf-8",
     )
     import yaml
 
     cfg = yaml.safe_load(proj_cfg.read_text(encoding="utf-8"))
-    plan = build_runtime_plan(cfg, condition_flags={"display_remote": display_remote})
+    plan = build_runtime_plan(cfg, display_remote=display_remote)
     return str(proj_cfg), plan
 
 
@@ -89,7 +108,7 @@ def test_build_runtime_plan_legacy_migration_and_validation() -> None:
 
     legacy_proc = build_runtime_plan(
         {"platform": "mock", "runtime_mode": "process"},
-        condition_flags={"display_remote": True},
+        display_remote=True,
     )
     assert set(legacy_proc.domains.keys()) == {"core", "vision"}
     assert legacy_proc.domains["vision"].mode == "process"

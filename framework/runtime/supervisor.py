@@ -8,9 +8,14 @@ from typing import Any, Callable, Optional
 
 from framework.ipc.pipe_channels import PipeCmdSender, PipeEventReceiver
 from framework.ipc.shm_slot import ShmDoubleBufferSlot, ShmSeqLockSlot, cleanup_stale_shm
-from framework.runtime.channels import ShmSlotChannel
+from framework.runtime.channels import (
+    ChannelRegistry,
+    ShmSlotChannel,
+    build_channel_registry,
+)
 from framework.runtime.descriptor import ModuleDescriptor
 from framework.runtime.spec import DomainSpec, RuntimePlan
+from framework.runtime.topology import TopologyPlan, validate_topology
 from framework.runtime.worker import (
     DomainThreadRunner,
     build_in_process_channels,
@@ -22,8 +27,6 @@ logger = logging.getLogger(__name__)
 
 
 class _ProcessDomainHandle:
-    """Supervisor handle for a single ``mode='process'`` child domain."""
-
     def __init__(
         self,
         domain_spec: DomainSpec,
@@ -31,20 +34,18 @@ class _ProcessDomainHandle:
         *,
         config_path: str,
         raw_config: dict[str, Any],
-        condition_flags: dict[str, bool],
+        shm_owner: list[Any],
     ) -> None:
         self.spec = domain_spec
         self._descriptors = descriptors
         self._config_path = config_path
         self._raw_config = raw_config
-        self._condition_flags = condition_flags
-
+        self._shm_owner = shm_owner
         self._ctx = multiprocessing.get_context("spawn")
         self._hb_shm: Optional[ShmSeqLockSlot[Any]] = None
         self._ctl_send: Optional[PipeCmdSender] = None
         self._evt_recv: Optional[PipeEventReceiver] = None
         self._proc = None
-        self._owned_shms: list[Any] = []
         self._owned_pipes: list[Any] = []
         self.channels: dict[str, Any] = {}
         self._started = False
@@ -59,6 +60,7 @@ class _ProcessDomainHandle:
             name=f"zw_hb_{self.spec.name}_{os.getpid()}_{time.monotonic_ns() & 0xFFFFFFFF:08x}",
             create=True,
         )
+        self._shm_owner.append(self._hb_shm)
 
         ctl_recv_conn, ctl_send_conn = self._ctx.Pipe(duplex=False)
         evt_recv_conn, evt_send_conn = self._ctx.Pipe(duplex=False)
@@ -69,12 +71,10 @@ class _ProcessDomainHandle:
         child_conns_to_close: list[Any] = [ctl_recv_conn, evt_send_conn]
 
         for ch_name, ch_spec in self.spec.channels.items():
-            if ch_spec.enabled_when and not self._condition_flags.get(ch_spec.enabled_when, False):
-                continue
             if ch_spec.kind == "slot":
                 base_codec = ch_spec.codec if ch_spec.codec in ("json", "bytes") else "bytes"
                 shm = ShmSeqLockSlot(size=ch_spec.bytes, codec=base_codec, create=True)
-                self._owned_shms.append(shm)
+                self._shm_owner.append(shm)
                 self.channels[ch_name] = ShmSlotChannel(shm, codec_spec=ch_spec.codec)
                 worker_channel_descriptors.append({
                     "name": ch_name,
@@ -84,7 +84,7 @@ class _ProcessDomainHandle:
                 })
             elif ch_spec.kind == "frame_slot":
                 fshm = ShmDoubleBufferSlot(max_bytes=ch_spec.max_bytes, create=True)
-                self._owned_shms.append(fshm)
+                self._shm_owner.append(fshm)
                 self.channels[ch_name] = fshm
                 worker_channel_descriptors.append({
                     "name": ch_name,
@@ -103,6 +103,11 @@ class _ProcessDomainHandle:
                     "pipe_recv": c_recv,
                     "maxlen": ch_spec.maxlen,
                 })
+            elif ch_spec.kind == "event_bridge":
+                worker_channel_descriptors.append({
+                    "name": ch_name,
+                    "kind": "event_bridge",
+                })
 
         params = {
             "domain_spec": self.spec,
@@ -115,19 +120,23 @@ class _ProcessDomainHandle:
             "evt_send": evt_send_conn,
             "ppid": os.getpid(),
         }
-        self._proc = self._ctx.Process(
-            target=domain_worker_main,
-            args=(params,),
-            name=f"domain-{self.spec.name}",
-            daemon=True,
-        )
-        self._proc.start()
-
-        for conn in child_conns_to_close:
-            try:
-                conn.close()
-            except OSError:
-                pass
+        try:
+            self._proc = self._ctx.Process(
+                target=domain_worker_main,
+                args=(params,),
+                name=f"domain-{self.spec.name}",
+                daemon=True,
+            )
+            self._proc.start()
+        except BaseException:
+            self.stop()
+            raise
+        finally:
+            for conn in child_conns_to_close:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
 
         deadline = time.monotonic() + self.spec.startup_timeout_s
         ready = False
@@ -210,18 +219,11 @@ class _ProcessDomainHandle:
         for pipe in self._owned_pipes:
             pipe.close()
         self._owned_pipes.clear()
-        for shm in self._owned_shms:
-            shm.close(unlink=True)
-        self._owned_shms.clear()
         self.channels.clear()
-        if self._hb_shm is not None:
-            self._hb_shm.close(unlink=True)
-            self._hb_shm = None
+        self._hb_shm = None
 
 
 class DomainSupervisor:
-    """Lifecycle, channel, event, and health supervisor for all non-core domains."""
-
     def __init__(
         self,
         plan: RuntimePlan,
@@ -231,10 +233,12 @@ class DomainSupervisor:
         wdt_feed: Optional[Callable[[], None]] = None,
     ) -> None:
         self._plan = plan
+        self.topology: TopologyPlan = validate_topology(plan)
         self._config_path = config_path
         self._event_bus = event_bus
         self._wdt_feed = wdt_feed or (lambda: None)
 
+        self._owned_shms: list[Any] = []
         self._processes: dict[str, _ProcessDomainHandle] = {}
         self._threads: dict[str, DomainThreadRunner] = {}
         self._domain_channels: dict[str, dict[str, Any]] = {}
@@ -242,11 +246,7 @@ class DomainSupervisor:
 
         core_spec = plan.domains.get("core")
         if core_spec is not None and core_spec.channels:
-            core_ch = build_in_process_channels(
-                core_spec,
-                event_bus=event_bus,
-                condition_flags=plan.condition_flags,
-            )
+            core_ch = build_in_process_channels(core_spec, event_bus=event_bus)
             self._domain_channels["core"] = core_ch
             self.core_channels.update(core_ch)
 
@@ -260,14 +260,10 @@ class DomainSupervisor:
                     descs,
                     config_path=config_path,
                     raw_config=plan.raw_config,
-                    condition_flags=plan.condition_flags,
+                    shm_owner=self._owned_shms,
                 )
             elif spec.mode == "thread":
-                ch = build_in_process_channels(
-                    spec,
-                    event_bus=event_bus,
-                    condition_flags=plan.condition_flags,
-                )
+                ch = build_in_process_channels(spec, event_bus=event_bus)
                 self._domain_channels[name] = ch
                 self.core_channels.update(ch)
                 self._threads[name] = DomainThreadRunner(
@@ -298,6 +294,9 @@ class DomainSupervisor:
     def domain_channels(self, domain_name: str) -> dict[str, Any]:
         return self._domain_channels.get(domain_name, {})
 
+    def registry_for(self, endpoint: str) -> ChannelRegistry:
+        return build_channel_registry(endpoint, self.core_channels, self.topology)
+
     def poll(self) -> None:
         for handle in self._processes.values():
             handle.poll(event_bus=self._event_bus)
@@ -307,10 +306,10 @@ class DomainSupervisor:
                 logger.error("Thread domain '%s' error:\n%s", name, err)
 
     def all_healthy(self, now_ns: Optional[int] = None) -> bool:
-        for name, handle in self._processes.items():
+        for handle in self._processes.values():
             if handle.spec.critical and not handle.is_healthy(now_ns=now_ns):
                 return False
-        for name, runner in self._threads.items():
+        for runner in self._threads.values():
             if runner.spec.critical and not runner.is_healthy(now_ns=now_ns):
                 return False
         return True
@@ -320,5 +319,13 @@ class DomainSupervisor:
             runner.stop()
         for handle in self._processes.values():
             handle.stop()
+        try:
+            for shm in self._owned_shms:
+                try:
+                    shm.close(unlink=True)
+                except Exception:
+                    logger.exception("Failed closing owned SHM")
+        finally:
+            self._owned_shms.clear()
         self.core_channels.clear()
         self._domain_channels.clear()

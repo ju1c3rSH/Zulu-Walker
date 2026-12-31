@@ -52,6 +52,7 @@ files:
   - framework\runtime\resources.py
   - framework\runtime\spec.py
   - framework\runtime\supervisor.py
+  - framework\runtime\topology.py
   - framework\runtime\worker.py
   - framework\slot.py
   - framework\ui_state.py

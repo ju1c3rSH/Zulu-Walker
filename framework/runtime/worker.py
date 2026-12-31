@@ -358,14 +358,9 @@ def build_in_process_channels(
     domain_spec: DomainSpec,
     *,
     event_bus: Any = None,
-    condition_flags: Optional[dict[str, bool]] = None,
 ) -> dict[str, Any]:
-    """Allocate in-process channel endpoints for an ``in_process`` or ``thread`` domain."""
-    flags = condition_flags or {}
     channels: dict[str, Any] = {}
     for ch_name, ch_spec in domain_spec.channels.items():
-        if ch_spec.enabled_when and not flags.get(ch_spec.enabled_when, False):
-            continue
         if ch_spec.kind == "slot":
             channels[ch_name] = InProcessSlotChannel()
         elif ch_spec.kind == "frame_slot":

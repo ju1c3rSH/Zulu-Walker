@@ -1,8 +1,10 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional
 
 from framework.hal.interface import AIInference
+
+SUPPORTS_PROCESS = True
 
 if TYPE_CHECKING:
     from .ai import MaixCam2AI
