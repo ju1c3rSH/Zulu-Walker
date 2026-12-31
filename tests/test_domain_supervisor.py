@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from app.main import _build_tick
+from modules.zw_desktop_panel import build_panel_tick
 from framework.cmd_queue import Cmd
 from framework.event_bus import EventBus
 from framework.runtime import (
@@ -204,7 +204,7 @@ def test_domain_supervisor_runs_process_domain_and_panel_feed(tmp_path) -> None:
             ai = None
             display = None
 
-        tick = _build_tick(_EmptyMgr(), _DummyMachine(), plan.raw_config, panel=_FakePanel(), channels=sup.core_channels)
+        tick = build_panel_tick(_DummyMachine(), plan.raw_config, panel=_FakePanel(), channels=sup.core_channels)
         tick()
         assert compose_calls == 1
 
