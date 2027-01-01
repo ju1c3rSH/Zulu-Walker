@@ -1,0 +1,64 @@
+platform: mock
+display_enabled: false
+
+cameras:
+  - camera_id: main
+    source: 0
+    width: 320
+    height: 240
+
+domains:
+  core:
+    mode: in_process
+    tick_hz: 100
+    resources: [uart, battery, sysinfo, exit_check, watchdog]
+    channels:
+      track_cmd:
+        kind: slot
+        codec: json
+        bytes: 1024
+  vision:
+    mode: thread
+    critical: true
+    startup_timeout_s: 10.0
+    heartbeat_timeout_s: 2.0
+    resources: [cameras, ai, canvas]
+    channels:
+      det_results:
+        kind: slot
+        codec: json
+        bytes: 4096
+      det_meta:
+        kind: slot
+        codec: json
+        bytes: 2048
+      det_cmd:
+        kind: cmd_queue
+        maxlen: 64
+      det_events:
+        kind: event_bridge
+
+modules:
+  - id: zw_battery_module
+    domain: core
+    interval_s: 1.0
+  - id: example_tracker
+    domain: core
+  - id: zw_opencv_module
+    domain: vision
+
+links:
+  - channel: det_results
+    writers: zw_opencv_module
+    readers: [core, example_tracker]
+  - channel: det_meta
+    writers: zw_opencv_module
+    readers: core
+  - channel: det_cmd
+    writers: core
+    readers: zw_opencv_module
+  - channel: det_events
+    writers: zw_opencv_module
+  - channel: track_cmd
+    writers: example_tracker
+    readers: core
