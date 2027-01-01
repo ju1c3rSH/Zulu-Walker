@@ -1,0 +1,6 @@
+name: apriltag_pose
+entrypoint: apps.apriltag_pose.pose_module:AprilTagPoseModule
+default_domain: core
+hal_requires: []
+hal_optional: []
+depends_on: []

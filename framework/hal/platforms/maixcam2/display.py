@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 import maix.display
 import maix.err
+import maix.image
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +19,8 @@ class MaixCam2Display:
         if self._disp is None:
             return False
         try:
+            if isinstance(frame, np.ndarray):
+                frame = maix.image.cv2image(np.ascontiguousarray(frame), bgr=True, copy=False)
             err = self._disp.show(frame)
             return err == maix.err.Err.ERR_NONE
         except Exception as e:

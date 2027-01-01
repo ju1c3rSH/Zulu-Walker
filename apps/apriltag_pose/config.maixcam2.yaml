@@ -1,0 +1,77 @@
+platform: maixcam2
+
+domains:
+  core:
+    mode: in_process
+    cores: [0]
+    tick_hz: 100
+    resources: [battery, sysinfo, exit_check, watchdog]
+    channels:
+      tag_pose:
+        kind: slot
+        codec: json
+        bytes: 2048
+  vision:
+    mode: process
+    cores: [0, 1]
+    critical: true
+    startup_timeout_s: 15.0
+    heartbeat_timeout_s: 3.0
+    resources: [cameras, display]
+    channels:
+      tag_obs:
+        kind: slot
+        codec: json
+        bytes: 8192
+
+modules:
+  - id: zw_battery_module
+    domain: core
+  - id: apriltag_pose
+    domain: core
+  - id: apriltag_vision
+    domain: vision
+    entrypoint: apps.apriltag_pose.vision_module:AprilTagVisionModule
+
+links:
+  - channel: tag_obs
+    writers: apriltag_vision
+    readers: [core, apriltag_pose]
+  - channel: tag_pose
+    writers: apriltag_pose
+    readers: core
+
+debug_console_enabled: false
+display_enabled: true
+display_show_interval_ms: 50
+
+cameras:
+  - camera_id: "main"
+    source: null
+    width: 640
+    height: 480
+    fps: 60
+    camera_stream_queue_size: 2
+    exposure_us: 16600
+    gain: 200
+
+apriltag:
+  family: tag36h11
+  max_tag_id: 32
+  tag_size_mm: 80.0
+  hfov_deg: 65.0
+  detect_scale: 0.33
+  cv_threads: 2
+  fast_mode: true
+  roi_tracking: true
+  refine_subpix: true
+  target_id: null
+  ema_alpha: 0.35
+  log_interval_s: 0.25
+  render_overlay: true
+  show_window: false
+
+battery:
+  enabled: true
+  poll_interval_ms: 10000
+  low_percent: 20

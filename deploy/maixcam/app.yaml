@@ -38,6 +38,13 @@ exclude:
 files:
   - app\__init__.py
   - app\main.py
+  - apps\__init__.py
+  - apps\apriltag_pose\__init__.py
+  - apps\apriltag_pose\logic.py
+  - apps\apriltag_pose\module.yaml
+  - apps\apriltag_pose\pose_module.py
+  - apps\apriltag_pose\vision_module.py
+  - main.py
   - framework\__init__.py
   - framework\cmd_queue.py
   - framework\event_bus.py

@@ -257,3 +257,21 @@ def test_shm_seqlock_slot_write_error_does_not_poison_slot() -> None:
     finally:
         reader.close()
         writer.close(unlink=True)
+
+
+def test_pipe_event_heartbeat_dispatch() -> None:
+    import multiprocessing
+
+    recv_conn, send_conn = multiprocessing.Pipe(duplex=False)
+    emitter = PipeEventEmitter(send_conn)
+    receiver = PipeEventReceiver(recv_conn)
+    heartbeats: list[int] = []
+    try:
+        emitter.send_raw("HB", 123456)
+        emitter.send_raw("HB", 234567)
+        drained = receiver.drain(on_heartbeat=heartbeats.append, max_time_ns=0)
+        assert drained == 2
+        assert heartbeats == [123456, 234567]
+    finally:
+        emitter.close()
+        receiver.close()
