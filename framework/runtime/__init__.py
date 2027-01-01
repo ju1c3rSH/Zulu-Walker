@@ -33,7 +33,15 @@ from .resources import (
     validate_resource_names,
 )
 from .runner import DomainRunner
-from .spec import ChannelKind, ChannelSpec, DomainSpec, LinkSpec, RuntimePlan
+from .spec import (
+    ChannelKind,
+    ChannelSpec,
+    DomainExitedEvent,
+    DomainSpec,
+    LinkSpec,
+    RestartPolicy,
+    RuntimePlan,
+)
 from .supervisor import DomainSupervisor
 from .topology import TopologyError, TopologyPlan, validate_topology
 from .worker import DomainThreadRunner, domain_worker_main
@@ -46,6 +54,7 @@ __all__ = [
     "CmdReceiver",
     "CmdSender",
     "DomainContext",
+    "DomainExitedEvent",
     "DomainRunner",
     "DomainSpec",
     "DomainSupervisor",
@@ -62,6 +71,7 @@ __all__ = [
     "LinkSpec",
     "ModuleDescriptor",
     "ResourceConflictError",
+    "RestartPolicy",
     "RuntimeModule",
     "RuntimePlan",
     "SHARED_RESOURCES",

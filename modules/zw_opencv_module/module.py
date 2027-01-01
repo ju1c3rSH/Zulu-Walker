@@ -40,6 +40,7 @@ class PerceptionModule:
         self._ctx: Optional[DomainContext] = None
         self._sinks: Optional[SinkGroup] = None
         self._results_ch: Optional[Any] = None
+        self._meta_ch: Optional[Any] = None
         self._frame_ch: Optional[Any] = None
         self._cmd_ch: Optional[Any] = None
         self._primary_pid: str = "main"
@@ -98,6 +99,9 @@ class PerceptionModule:
         )
         if self._results_ch is not None:
             self._results_ch.bind_codec(DetectionCodec())
+        self._meta_ch = (
+            ctx.channels.slot_writer("det_meta") if "det_meta" in ctx.channels else None
+        )
         self._frame_ch = (
             ctx.channels.frame_writer("preview_frm") if "preview_frm" in ctx.channels else None
         )
@@ -125,23 +129,26 @@ class PerceptionModule:
         pipe_ids = list(self._vm._pipelines.keys())
         if pipe_ids and self._primary_pid not in self._vm._pipelines:
             self._primary_pid = pipe_ids[0]
-        if self._results_ch is not None and self._ctx is not None:
+        if self._ctx is not None and (self._results_ch is not None or self._meta_ch is not None):
             meta = _extract_ai_meta(self._ctx.machine)
             meta["pipeline_id"] = self._primary_pid
             self._meta_cache = meta
             now_ns = time.monotonic_ns()
-            self._results_ch.publish(
-                DetectionPayload(
-                    frame_serial=0,
-                    fps=0.0,
-                    ai_ok=bool(meta["ai_ok"]),
-                    success=True,
-                    fresh=False,
-                    extra={"_meta": meta},
-                ),
-                hb_ns=now_ns,
-            )
-            self._last_pub_ns = now_ns
+            if self._meta_ch is not None:
+                self._meta_ch.publish(meta, hb_ns=now_ns)
+            if self._results_ch is not None:
+                self._results_ch.publish(
+                    DetectionPayload(
+                        frame_serial=0,
+                        fps=0.0,
+                        ai_ok=bool(meta["ai_ok"]),
+                        success=True,
+                        fresh=False,
+                        extra={} if self._meta_ch is not None else {"_meta": meta},
+                    ),
+                    hb_ns=now_ns,
+                )
+                self._last_pub_ns = now_ns
 
     def _handle_commands(self) -> None:
         if self._cmd_ch is None or self._vm is None:
@@ -174,6 +181,13 @@ class PerceptionModule:
         frame_serial = int(getattr(cam, "frame_serial", 0) or 0)
         now_ns = time.monotonic_ns()
 
+        if self._meta_ch is not None and self._results_ch is None:
+            meta = _extract_ai_meta(self._ctx.machine) if self._ctx else {"ai_ok": False}
+            meta["pipeline_id"] = self._primary_pid
+            if meta != self._meta_cache:
+                self._meta_cache = meta
+                self._meta_ch.publish(meta, hb_ns=now_ns)
+
         if self._results_ch is not None and (any_fresh or (now_ns - self._last_pub_ns) >= 100_000_000):
             meta = _extract_ai_meta(self._ctx.machine) if self._ctx else {"ai_ok": False}
             meta["pipeline_id"] = self._primary_pid
@@ -181,9 +195,14 @@ class PerceptionModule:
             success = True
             error_code = ""
             extra: dict[str, Any] = {}
-            if meta != self._meta_cache or any_fresh:
-                extra["_meta"] = meta
+            if meta != self._meta_cache:
                 self._meta_cache = meta
+                if self._meta_ch is not None:
+                    self._meta_ch.publish(meta, hb_ns=now_ns)
+                else:
+                    extra["_meta"] = meta
+            elif any_fresh and self._meta_ch is None:
+                extra["_meta"] = meta
             if pipe is not None:
                 res_map = pipe.last_results
                 ai_res = res_map.get("ai_inference")

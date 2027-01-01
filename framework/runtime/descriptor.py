@@ -25,6 +25,7 @@ class ModuleDescriptor:
     hal_optional: tuple[str, ...] = ()
     depends_on: tuple[str, ...] = ()
     config_key: Optional[str] = None
+    interval_s: Optional[float] = None
 
 
 @dataclass(slots=True)

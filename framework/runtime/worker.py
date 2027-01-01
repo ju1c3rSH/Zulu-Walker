@@ -10,7 +10,7 @@ from typing import Any, Callable, Optional
 
 from framework.cmd_queue import CmdQueue
 from framework.hal.machine import Machine
-from framework.ipc.pipe_channels import PipeCmdReceiver, PipeEventEmitter
+from framework.ipc.pipe_channels import MultiPipeCmdReceiver, PipeCmdReceiver, PipeEventEmitter
 from framework.ipc.shm_slot import ShmDoubleBufferSlot, ShmSeqLockSlot
 from framework.runtime.channels import (
     ChannelRegistry,
@@ -45,7 +45,7 @@ def _apply_worker_observability(cfg: dict[str, Any]) -> None:
 
 
 class _WorkerCmdEndpoint:
-    def __init__(self, receiver: PipeCmdReceiver, maxlen: int = 64) -> None:
+    def __init__(self, receiver: Any, maxlen: int = 64) -> None:
         self._receiver = receiver
         self._queue = CmdQueue(maxlen=maxlen)
 
@@ -131,8 +131,17 @@ def domain_worker_main(params: dict[str, Any]) -> None:
                     stack.callback(fshm.close)
                     channels[cname] = fshm
                 elif ckind == "cmd_queue":
+                    raw_recvs = info.get("pipe_recvs")
+                    if raw_recvs is not None:
+                        receiver: Any = (
+                            MultiPipeCmdReceiver(raw_recvs)
+                            if len(raw_recvs) > 1
+                            else PipeCmdReceiver(raw_recvs[0])
+                        )
+                    else:
+                        receiver = PipeCmdReceiver(info["pipe_recv"])
                     ep = _WorkerCmdEndpoint(
-                        PipeCmdReceiver(info["pipe_recv"]),
+                        receiver,
                         maxlen=int(info.get("maxlen", 64)),
                     )
                     cmd_endpoints.append(ep)

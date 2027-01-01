@@ -22,6 +22,8 @@ class DomainRunner:
         self._descriptors = list(descriptors)
         self.modules: dict[str, RuntimeModule] = {}
         self._ordered: list[RuntimeModule] = []
+        self._ordered_intervals: list[Optional[float]] = []
+        self._last_step_at: list[float] = []
         self._started_modules: list[RuntimeModule] = []
 
     def setup(
@@ -50,6 +52,8 @@ class DomainRunner:
             mod.setup(mod_ctx)
             self.modules[desc.name] = mod
             self._ordered.append(mod)
+            self._ordered_intervals.append(desc.interval_s)
+            self._last_step_at.append(-1.0)
 
     def start(self) -> None:
         try:
@@ -60,9 +64,16 @@ class DomainRunner:
             self.stop()
             raise
 
-    def step_once(self) -> bool:
+    def step_once(self, now: Optional[float] = None) -> bool:
         any_work = False
-        for mod in self._ordered:
+        ts = time.monotonic() if now is None else now
+        for idx, mod in enumerate(self._ordered):
+            interval = self._ordered_intervals[idx] if idx < len(self._ordered_intervals) else None
+            if interval is not None:
+                last = self._last_step_at[idx]
+                if last >= 0.0 and (ts - last) < interval:
+                    continue
+                self._last_step_at[idx] = ts
             if mod.step():
                 any_work = True
         return any_work
@@ -76,8 +87,14 @@ class DomainRunner:
         wdt_feed: Optional[Callable[[], None]] = None,
         idle_sleep_s: Optional[float] = None,
         fixed_sleep_s: Optional[float] = None,
+        tick_hz: Optional[float] = None,
     ) -> None:
+        hz = self.spec.tick_hz if tick_hz is None else tick_hz
+        if hz is not None and hz <= 0.0:
+            raise ValueError(f"tick_hz must be > 0, got {hz!r}")
+        period = (1.0 / hz) if hz is not None else None
         sleep_idle = self.spec.tick_idle_s if idle_sleep_s is None else max(0.0, float(idle_sleep_s))
+        next_tick = (time.monotonic() + period) if period is not None else 0.0
         while not should_stop():
             if wdt_feed is not None:
                 wdt_feed()
@@ -86,7 +103,15 @@ class DomainRunner:
             any_work = self.step_once()
             if on_heartbeat is not None:
                 on_heartbeat(any_work)
-            if fixed_sleep_s is not None:
+            if period is not None:
+                now = time.monotonic()
+                remain = next_tick - now
+                if remain > 0.0:
+                    time.sleep(remain)
+                    next_tick += period
+                else:
+                    next_tick = now + period
+            elif fixed_sleep_s is not None:
                 if fixed_sleep_s > 0.0:
                     time.sleep(fixed_sleep_s)
             else:
@@ -98,6 +123,8 @@ class DomainRunner:
         to_stop = list(self._ordered)
         self._started_modules.clear()
         self._ordered.clear()
+        self._ordered_intervals.clear()
+        self._last_step_at.clear()
         self.modules.clear()
         for mod in reversed(to_stop):
             try:

@@ -25,6 +25,7 @@ from utils.cpu_affinity import validate_cores
 
 _VALID_DOMAIN_MODES = ("in_process", "thread", "process", "auto")
 _VALID_CHANNEL_KINDS = ("slot", "frame_slot", "cmd_queue", "event_bridge")
+_VALID_RESTART_POLICIES = ("never", "backoff")
 
 
 def _resolve_domain_mode(raw_mode: Any, platform: str, domain_name: str) -> IsolationMode:
@@ -119,6 +120,17 @@ def _parse_domain_spec(name: str, raw: Mapping[str, Any], platform: str) -> Doma
         raise ValueError(f"domain '{name}'.startup_timeout_s must be > 0")
     if heartbeat_timeout_s <= 0.0:
         raise ValueError(f"domain '{name}'.heartbeat_timeout_s must be > 0")
+    raw_tick_hz = raw.get("tick_hz")
+    tick_hz: Optional[float] = None
+    if raw_tick_hz is not None:
+        tick_hz = float(raw_tick_hz)
+        if tick_hz <= 0.0:
+            raise ValueError(f"domain '{name}'.tick_hz must be > 0")
+    restart_policy = str(raw.get("restart_policy", "never"))
+    if restart_policy not in _VALID_RESTART_POLICIES:
+        raise ValueError(
+            f"domain '{name}'.restart_policy must be in {_VALID_RESTART_POLICIES}, got {restart_policy!r}"
+        )
     resources = validate_resource_names(raw.get("resources") or (), owner=f"domain '{name}'")
     runtime_cfg = dict(raw.get("runtime") or {})
     channels = _parse_channels(raw.get("channels"), name)
@@ -131,6 +143,8 @@ def _parse_domain_spec(name: str, raw: Mapping[str, Any], platform: str) -> Doma
         heartbeat_timeout_s=heartbeat_timeout_s,
         tick_delay_s=max(0.0, float(raw.get("tick_delay_s", 0.005))),
         tick_idle_s=max(0.0, float(raw.get("tick_idle_s", 0.001))),
+        tick_hz=tick_hz,
+        restart_policy=restart_policy,  # type: ignore[arg-type]
         runtime=runtime_cfg,
         resources=resources,
         channels=channels,
@@ -168,6 +182,7 @@ def _legacy_to_domains(
                 resources=core_resources,
                 channels={
                     "det_results": ChannelSpec(name="det_results", kind="slot"),
+                    "det_meta": ChannelSpec(name="det_meta", kind="slot", codec="json", bytes=2048),
                     "det_cmd": ChannelSpec(name="det_cmd", kind="cmd_queue"),
                 },
             )
@@ -178,6 +193,7 @@ def _legacy_to_domains(
         ]
         links = (
             LinkSpec(channel="det_results", writers=("zw_opencv_module",), readers=("core",)),
+            LinkSpec(channel="det_meta", writers=("zw_opencv_module",), readers=("core",)),
             LinkSpec(channel="det_cmd", writers=("core",), readers=("zw_opencv_module",)),
         )
         return domains, modules, links
@@ -191,11 +207,13 @@ def _legacy_to_domains(
 
     vision_channels: dict[str, ChannelSpec] = {
         "det_results": ChannelSpec(name="det_results", kind="slot", codec="json", bytes=4096),
+        "det_meta": ChannelSpec(name="det_meta", kind="slot", codec="json", bytes=2048),
         "det_cmd": ChannelSpec(name="det_cmd", kind="cmd_queue", maxlen=64),
         "det_events": ChannelSpec(name="det_events", kind="event_bridge"),
     }
     links_list = [
         LinkSpec(channel="det_results", writers=("zw_opencv_module",), readers=("core",)),
+        LinkSpec(channel="det_meta", writers=("zw_opencv_module",), readers=("core",)),
         LinkSpec(channel="det_cmd", writers=("core",), readers=("zw_opencv_module",)),
         LinkSpec(channel="det_events", writers=("zw_opencv_module",)),
     ]
@@ -290,10 +308,14 @@ def build_runtime_plan(
         mod_id = str(entry.get("id") or "").strip()
         if not mod_id:
             raise ValueError(f"Module entry missing 'id': {entry!r}")
+        overrides = (
+            {"interval_s": entry["interval_s"]} if entry.get("interval_s") is not None else None
+        )
         desc = discover_module_descriptor(
             mod_id,
             entrypoint=(str(entry["entrypoint"]) if entry.get("entrypoint") else None),
             modules_dir=modules_dir,
+            overrides=overrides,
         )
         if not filter_by_platform([desc], platform):
             continue
