@@ -8,13 +8,15 @@ Zulu-Walker follows an **everything-is-a-`RuntimeModule`** architecture. There i
 apps/
   my_project/
     __init__.py
-    logic.py        # Pure Python control/decision logic (zero HAL/framework imports)
+    logic.py        # Pure Python algorithm/control logic (zero HAL/framework imports)
     module.py       # RuntimeModule adapter reading/writing via ctx.channels
     module.yaml     # Module descriptor (entrypoint, hal_requires, depends_on)
     app_config.yaml # Declarative domains, channels, modules, and links
 ```
 
-See `apps/example_tracker/` for a complete working reference.
+Working references in the repository:
+- [`apps/apriltag_pose/`](../../apps/apriltag_pose/) — Default MaixCAM2 & desktop 6-DoF AprilTag pose demo (`config.maixcam2.yaml`, `config.windows.yaml`, plus `tools/apriltag_screen.py` and root `main.py`).
+- [`apps/example_tracker/`](../../apps/example_tracker/) — Minimal multi-domain tracker template.
 
 ## Module Contract (`RuntimeModule`)
 
@@ -41,4 +43,4 @@ Each application config declares three top-level sections:
 ## Cross-Process Serialization & Packaging
 
 - Channels using `codec: json` across `process` domains deserialize to `dict` payloads; either accept `Mapping` inputs in your module or configure a custom `SlotCodec` (`module.path:CodecClass`).
-- When deploying an app module under `apps/<project>/` to a device, list its Python files and `module.yaml` in `deploy/maixcam/app.yaml` (`scripts/check_package.py` verifies both `modules/` and `apps/`).
+- When deploying an app module under `apps/<project>/` to MaixCAM / MaixCAM2, list its Python files and `module.yaml` in `deploy/maixcam/app.yaml` (`scripts/check_package.py` verifies both `modules/` and `apps/`).

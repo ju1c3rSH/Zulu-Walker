@@ -98,7 +98,9 @@ Four design decisions shape the codebase:
 
 ## Competition Branches
 
-`main` carries the framework base and default demos. Full robot implementations from past and ongoing competitions are preserved on separate branches:
+`main` carries the evolving framework base and default demos. Full robot implementations from past competitions are preserved on separate branches:
+
+> **Compatibility Warning**: Because `main` undergoes frequent architectural changes (such as declarative multi-domain scheduling, `RuntimeModule`, `apps/`, and Pipe heartbeats), **many features, configs, and docs on `main` do not apply to older competition branches**. When working on a competition branch, refer to the docs and configs checked into that branch.
 
 | Branch | Competition / Scope |
 |---|---|
@@ -150,11 +152,11 @@ python scripts/check_package.py              # verify MaixCAM package import clo
 
 All checks are also configured in `.pre-commit-config.yaml`.
 
-Detailed docs (mostly in Chinese; code and config keys in English):
-- [Project Context](PROJECT_CONTEXT.md) — directory map, threading model, data flow, and known caveats
-- [Architecture Overview](docs/architecture/overview.md) · [HAL](docs/architecture/hal.md) · [Threading](docs/architecture/threading.md) · [Building Apps](docs/architecture/building_apps.md)
+Detailed docs:
+- [Documentation Index](docs/README.md) — branch compatibility notice and full guide map
+- [Architecture Overview](docs/architecture/overview.md) · [Multi-Domain Runtime & IPC](docs/architecture/runtime.md) · [HAL](docs/architecture/hal.md) · [Building Apps](docs/architecture/building_apps.md)
 - [Inference Kernel Spec](docs/architecture/inference/) · [Desktop Backends](docs/architecture/desktop_inference_backends.md)
-- [Competition Notes & Protocols](docs/competition/)
+- [Archived Legacy & Competition Docs](docs/archive/README.md)
 
 ## License
 
