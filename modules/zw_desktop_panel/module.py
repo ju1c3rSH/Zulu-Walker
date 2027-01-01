@@ -156,15 +156,35 @@ def _panel_content(machine: Any, vm: Any, cfg: dict[str, Any]) -> tuple[Any, lis
 
 
 class ChannelPanelFeed:
-    def __init__(self, results_ch: Any, frame_ch: Optional[Any], machine: Any, cfg: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        results_ch: Any,
+        frame_ch: Optional[Any],
+        machine: Any,
+        cfg: dict[str, Any],
+        *,
+        meta_ch: Optional[Any] = None,
+    ) -> None:
         from modules.zw_opencv_module.ipc_codec import DetectionCodec
 
         results_ch.bind_codec(DetectionCodec())
         self._results_ch = results_ch
+        self._meta_ch = meta_ch
         self._frame_ch = frame_ch
         self._machine = machine
         self._cfg = cfg or {}
         self._seen_seq = 0
+        self._seen_meta_seq = 0
+        self._seen_frame_seq = 0
+
+        results_ch.bind_codec(DetectionCodec())
+        self._results_ch = results_ch
+        self._meta_ch = meta_ch
+        self._frame_ch = frame_ch
+        self._machine = machine
+        self._cfg = cfg or {}
+        self._seen_seq = 0
+        self._seen_meta_seq = 0
         self._seen_frame_seq = 0
         self._results_gen = 0
         self._last_payload: Any = None
@@ -178,6 +198,12 @@ class ChannelPanelFeed:
         }
 
     def refresh(self) -> None:
+        if self._meta_ch is not None:
+            msnap = self._meta_ch.read(self._seen_meta_seq)
+            if msnap is not None:
+                self._seen_meta_seq = msnap.seq
+                if isinstance(msnap.value, dict):
+                    self._meta.update(msnap.value)
         snap = self._results_ch.read(self._seen_seq)
         if snap is not None:
             self._seen_seq = snap.seq
@@ -202,7 +228,7 @@ class ChannelPanelFeed:
         p = self._last_payload
         alert = getattr(p, "error_code", "") if (p is not None and not getattr(p, "success", True)) else ""
         ai_ok = bool(getattr(p, "ai_ok", False)) if p is not None else False
-        return (self._frame_serial, self._results_gen, alert, ai_ok)
+        return (self._frame_serial, self._results_gen, alert, ai_ok, self._seen_meta_seq)
 
     def content(self) -> tuple[Any, list[hud.Hit], hud.HudState]:
         p = self._last_payload
@@ -275,6 +301,16 @@ class DesktopPanelModule:
             self._vm.set_display_cadence_ms(interval_ms)
 
         self._channels = ctx.channels
+
+    def start(self) -> None:
+        if self._panel is not None and self._vm is None and "det_results" in self._channels:
+            self._feed = ChannelPanelFeed(
+                self._channels.slot_reader("det_results"),
+                self._channels.frame_reader("preview_frm") if "preview_frm" in self._channels else None,
+                self._machine,
+                self._cfg,
+                meta_ch=self._channels.slot_reader("det_meta") if "det_meta" in self._channels else None,
+            )
 
     def start(self) -> None:
         if self._panel is not None and self._vm is None and "det_results" in self._channels:

@@ -25,6 +25,12 @@ def _descriptor_from_mapping(name: str, data: dict[str, Any]) -> ModuleDescripto
     entrypoint = str(data.get("entrypoint") or "").strip()
     if not entrypoint:
         raise ValueError(f"Module '{name}' metadata missing 'entrypoint'")
+    raw_interval = data.get("interval_s")
+    interval_s: Optional[float] = None
+    if raw_interval is not None:
+        interval_s = float(raw_interval)
+        if interval_s <= 0.0:
+            raise ValueError(f"Module '{name}' interval_s must be > 0, got {raw_interval!r}")
     return ModuleDescriptor(
         name=str(data.get("name") or name),
         entrypoint=entrypoint,
@@ -34,6 +40,7 @@ def _descriptor_from_mapping(name: str, data: dict[str, Any]) -> ModuleDescripto
         hal_optional=_tuple_of_str(data.get("hal_optional")),
         depends_on=_tuple_of_str(data.get("depends_on")),
         config_key=data.get("config_key"),
+        interval_s=interval_s,
     )
 
 

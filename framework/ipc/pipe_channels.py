@@ -73,6 +73,38 @@ class PipeCmdReceiver:
             self._conn = None
 
 
+class MultiPipeCmdReceiver:
+    def __init__(self, conns: Iterable[Any]) -> None:
+        receivers = [
+            c if isinstance(c, PipeCmdReceiver) else PipeCmdReceiver(c)
+            for c in conns
+        ]
+        if not receivers:
+            raise ValueError("MultiPipeCmdReceiver requires at least one connection")
+        self._receivers = receivers
+
+    @property
+    def eof(self) -> bool:
+        return all(r.eof for r in self._receivers)
+
+    @property
+    def control_messages(self) -> list[tuple[str, Any]]:
+        out: list[tuple[str, Any]] = []
+        for r in self._receivers:
+            out.extend(r.control_messages)
+        return out
+
+    def drain_into(self, queue: CmdQueue) -> int:
+        total = 0
+        for r in self._receivers:
+            total += r.drain_into(queue)
+        return total
+
+    def close(self) -> None:
+        for r in self._receivers:
+            r.close()
+
+
 class PipeEventEmitter:
     def __init__(
         self,

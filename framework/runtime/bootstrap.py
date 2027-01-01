@@ -185,14 +185,14 @@ def run_application(config_path: Optional[str] = None) -> None:
         platform_exit = getattr(machine, "exit_check", None)
 
         def _should_stop() -> bool:
-            if stop_flag[0]:
+            if stop_flag[0] or supervisor.fatal_error is not None:
                 return True
             if panel_mod is not None and getattr(panel_mod, "exit_requested", False):
                 return True
             return bool(platform_exit()) if callable(platform_exit) else False
 
         def _gated_wdt_feed() -> None:
-            if supervisor.all_healthy():
+            if supervisor.fatal_error is None and supervisor.all_healthy():
                 raw_wdt_feed()
 
         wdt_target[0] = _gated_wdt_feed
@@ -202,7 +202,9 @@ def run_application(config_path: Optional[str] = None) -> None:
                 should_stop=_should_stop,
                 on_tick=supervisor.poll,
                 wdt_feed=wdt_feed,
-                fixed_sleep_s=core_spec.tick_delay_s,
+                fixed_sleep_s=None if core_spec.tick_hz is not None else core_spec.tick_delay_s,
             )
         except KeyboardInterrupt:
             pass
+        if supervisor.fatal_error is not None:
+            raise RuntimeError(supervisor.fatal_error)
