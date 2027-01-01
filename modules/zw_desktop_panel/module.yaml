@@ -1,0 +1,13 @@
+name: zw_desktop_panel
+entrypoint: modules.zw_desktop_panel:DesktopPanelModule
+platforms:
+  - linux
+  - windows
+  - mock
+default_domain: core
+hal_requires: []
+hal_optional:
+  - display
+  - cameras
+  - ai
+depends_on: []

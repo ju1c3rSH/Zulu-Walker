@@ -1,17 +1,15 @@
-"""Tests for metadata-first module discovery, filtering, sorting, and lazy loading."""
-
 from __future__ import annotations
 
 import importlib.metadata
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from framework.module_manager import ModuleManager
 from framework.runtime import (
     DomainContext,
+    DomainRunner,
+    DomainSpec,
     ModuleDescriptor,
     RuntimeModule,
     discover_module_descriptor,
@@ -81,22 +79,118 @@ def test_sort_by_depends_on_orders_and_detects_cycles() -> None:
         sort_by_depends_on([missing])
 
 
-def test_instantiate_runtime_module_and_load_via_module_manager() -> None:
-    desc = discover_module_descriptor("zw_battery_module")
-    mod = instantiate_module(desc)
-    assert isinstance(mod, RuntimeModule)
-
-    mgr = ModuleManager(machine=SimpleNamespace(platform="linux", battery=None, close=lambda: None))
-    assert mgr.load_runtime_module(desc, DomainContext(domain_name="core", machine=mgr._machine))
-    assert "zw_battery_module" in mgr.modules
-    mgr.stop_all()
-
-
-def test_module_manager_skips_platform_via_metadata_without_importing() -> None:
+def test_domain_runner_lifecycle_and_platform_skip() -> None:
     sys.modules.pop("modules.zw_wifi_stream", None)
     sys.modules.pop("modules.zw_wifi_stream.streamer", None)
 
-    mgr = ModuleManager(machine=SimpleNamespace(platform="linux", close=lambda: None))
-    assert mgr.load("zw_wifi_stream") is True
-    assert "zw_wifi_stream" not in mgr.modules
+    bat_desc = discover_module_descriptor("zw_battery_module")
+    wifi_desc = discover_module_descriptor("zw_wifi_stream")
+    mod = instantiate_module(bat_desc)
+    assert isinstance(mod, RuntimeModule)
+
+    spec = DomainSpec(name="core", mode="in_process")
+    runner = DomainRunner(spec, [bat_desc, wifi_desc])
+    machine = SimpleNamespace(platform="linux", battery=None, close=lambda: None)
+    runner.setup(DomainContext(domain_name="core", machine=machine))
+    runner.start()
+
+    assert "zw_battery_module" in runner.modules
+    assert "zw_wifi_stream" not in runner.modules
     assert "modules.zw_wifi_stream" not in sys.modules
+
+    runner.step_once()
+    runner.stop()
+    assert runner.modules == {}
+
+
+def test_domain_runner_rolls_back_on_start_failure() -> None:
+    events: list[str] = []
+
+    class _GoodMod:
+        def setup(self, ctx: DomainContext) -> None:
+            events.append("good.setup")
+
+        def start(self) -> None:
+            events.append("good.start")
+
+        def step(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            events.append("good.stop")
+
+    class _BadMod:
+        def setup(self, ctx: DomainContext) -> None:
+            events.append("bad.setup")
+
+        def start(self) -> None:
+            events.append("bad.start")
+            raise RuntimeError("boom")
+
+        def step(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            events.append("bad.stop")
+
+    spec = DomainSpec(name="core", mode="in_process")
+    runner = DomainRunner(spec, [])
+    runner.modules = {"good": _GoodMod(), "bad": _BadMod()}
+    runner._ordered = [runner.modules["good"], runner.modules["bad"]]
+
+    with pytest.raises(RuntimeError, match="boom"):
+        runner.start()
+    runner.stop()
+    assert events == ["good.start", "bad.start", "bad.stop", "good.stop"]
+
+
+def test_domain_runner_resolves_per_module_channel_registry(monkeypatch) -> None:
+    from framework.runtime.channels import ChannelRegistry, InProcessSlotChannel
+
+    raw = InProcessSlotChannel()
+    seen: dict[str, ChannelRegistry] = {}
+
+    class _RecorderMod:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def setup(self, ctx: DomainContext) -> None:
+            seen[self._name] = ctx.channels
+
+        def start(self) -> None:
+            pass
+
+        def step(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        "framework.runtime.runner.instantiate_module",
+        lambda desc: _RecorderMod(desc.name),
+    )
+
+    descs = [
+        ModuleDescriptor(name="writer_mod", entrypoint="x:W"),
+        ModuleDescriptor(name="reader_mod", entrypoint="x:R"),
+    ]
+    registries = {
+        "writer_mod": ChannelRegistry(slot_writers={"s": raw}),
+        "reader_mod": ChannelRegistry(slot_readers={"s": raw}),
+    }
+    runner = DomainRunner(DomainSpec(name="core", mode="in_process"), descs)
+    runner.setup(
+        DomainContext(domain_name="core", machine=object()),
+        channel_resolver=registries.__getitem__,
+    )
+
+    assert "s" in seen["writer_mod"]
+    assert "s" in seen["reader_mod"]
+    seen["writer_mod"].slot_writer("s").publish({"ok": True})
+    snap = seen["reader_mod"].slot_reader("s").read()
+    assert snap is not None and snap.value == {"ok": True}
+    with pytest.raises(PermissionError):
+        seen["writer_mod"].slot_reader("s")
+    with pytest.raises(PermissionError):
+        seen["reader_mod"].slot_writer("s")

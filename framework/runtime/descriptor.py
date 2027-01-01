@@ -1,9 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from framework.runtime.channels import ChannelRegistry
 
 IsolationMode = Literal["in_process", "thread", "process"]
+
+
+def _empty_channel_registry() -> ChannelRegistry:
+    from framework.runtime.channels import ChannelRegistry
+
+    return ChannelRegistry()
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +34,7 @@ class DomainContext:
     event_bus: Any = None
     config: dict[str, Any] = field(default_factory=dict)
     runtime: dict[str, Any] = field(default_factory=dict)
-    channels: dict[str, Any] = field(default_factory=dict)
+    channels: ChannelRegistry = field(default_factory=_empty_channel_registry)
     wdt_feed: Callable[[], None] = field(default=lambda: None)
 
 
