@@ -8,7 +8,40 @@
 # docs/architecture/maixcam1_platform.md.
 
 platform: maixcam1
-runtime_mode: "thread"            # CAM1 (128 MB RAM) stays single-process thread mode
+
+domains:
+  core:
+    mode: in_process
+    resources: [cameras, ai, canvas, display, uart, battery, sysinfo, exit_check, watchdog]
+    channels:
+      det_results:
+        kind: slot
+        codec: json
+        bytes: 4096
+      det_meta:
+        kind: slot
+        codec: json
+        bytes: 2048
+      det_cmd:
+        kind: cmd_queue
+        maxlen: 64
+
+modules:
+  - id: zw_opencv_module
+    domain: core
+  - id: zw_battery_module
+    domain: core
+
+links:
+  - channel: det_results
+    writers: zw_opencv_module
+    readers: core
+  - channel: det_meta
+    writers: zw_opencv_module
+    readers: core
+  - channel: det_cmd
+    writers: core
+    readers: zw_opencv_module
 
 display_enabled: true
 # The CAM1 panel is 552x368 and slower than CAM2; 100 ms gives 10 Hz for both

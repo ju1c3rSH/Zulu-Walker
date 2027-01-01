@@ -77,12 +77,8 @@ def discover_module_descriptor(
         if ep.name == name:
             return ModuleDescriptor(name=name, entrypoint=ep.value)
 
-    pkg_dir = base_dir / name
-    if (pkg_dir / "__init__.py").is_file() or (base_dir / f"{name}.py").is_file():
-        return ModuleDescriptor(name=name, entrypoint=f"modules.{name}")
-
     raise FileNotFoundError(
-        f"Module '{name}' has no module.yaml, inline entrypoint, entry_point, or package under {base_dir}"
+        f"Module '{name}' has no module.yaml, inline entrypoint, or entry_point under {base_dir}"
     )
 
 
@@ -131,47 +127,18 @@ def sort_by_depends_on(descriptors: Sequence[ModuleDescriptor]) -> list[ModuleDe
     return ordered
 
 
-class _LegacyModuleAdapter:
-    """Adapt a legacy ``init/start/loop/stop`` module to ``RuntimeModule``."""
-
-    def __init__(self, mod: Any) -> None:
-        self._mod = mod
-
-    def setup(self, ctx: DomainContext) -> None:
-        init_fn = getattr(self._mod, "init", None)
-        if callable(init_fn):
-            init_fn(
-                machine=ctx.machine,
-                event_bus=ctx.event_bus,
-                wdt_feed=ctx.wdt_feed,
-                config=ctx.config,
-            )
-
-    def start(self) -> None:
-        start_fn = getattr(self._mod, "start", None)
-        if callable(start_fn):
-            start_fn()
-
-    def step(self) -> bool:
-        loop_fn = getattr(self._mod, "loop", None)
-        if callable(loop_fn):
-            return bool(loop_fn())
-        return False
-
-    def stop(self) -> None:
-        stop_fn = getattr(self._mod, "stop", None)
-        if callable(stop_fn):
-            stop_fn()
-
-
 def instantiate_module(descriptor: ModuleDescriptor) -> RuntimeModule:
-    """Import ``descriptor.entrypoint`` lazily and return a ``RuntimeModule`` instance."""
     mod_path, sep, attr = descriptor.entrypoint.partition(":")
-    if not mod_path:
-        raise ValueError(f"Invalid entrypoint {descriptor.entrypoint!r} for '{descriptor.name}'")
+    if not mod_path or not sep or not attr:
+        raise ValueError(
+            f"Invalid entrypoint {descriptor.entrypoint!r} for '{descriptor.name}'; "
+            "expected 'module.path:ClassName'"
+        )
     mod = importlib.import_module(mod_path)
-    if sep and attr:
-        target = getattr(mod, attr)
-        instance = target() if callable(target) else target
-        return instance
-    return _LegacyModuleAdapter(mod)
+    target = getattr(mod, attr)
+    instance = target() if callable(target) else target
+    if not isinstance(instance, RuntimeModule):
+        raise TypeError(
+            f"Module '{descriptor.name}' entrypoint {descriptor.entrypoint!r} does not implement RuntimeModule"
+        )
+    return instance

@@ -94,25 +94,13 @@ def _write_configs(tmp_path, *, domain_mode: str = "process", display_remote: bo
     import yaml
 
     cfg = yaml.safe_load(proj_cfg.read_text(encoding="utf-8"))
-    plan = build_runtime_plan(cfg, display_remote=display_remote)
+    plan = build_runtime_plan(cfg)
     return str(proj_cfg), plan
 
 
-def test_build_runtime_plan_legacy_migration_and_validation() -> None:
-    legacy_thread = build_runtime_plan({"platform": "mock", "runtime_mode": "thread"})
-    assert list(legacy_thread.domains.keys()) == ["core"]
-    assert [d.name for d in legacy_thread.modules_by_domain["core"]] == [
-        "zw_opencv_module",
-        "zw_battery_module",
-    ]
-
-    legacy_proc = build_runtime_plan(
-        {"platform": "mock", "runtime_mode": "process"},
-        display_remote=True,
-    )
-    assert set(legacy_proc.domains.keys()) == {"core", "vision"}
-    assert legacy_proc.domains["vision"].mode == "process"
-    assert "display" in legacy_proc.domains["core"].resources
+def test_build_runtime_plan_requires_domains_and_validates() -> None:
+    with pytest.raises(ValueError, match="domains"):
+        build_runtime_plan({"platform": "mock", "runtime_mode": "thread"})
 
     with pytest.raises(ValueError, match="maixcam1"):
         build_runtime_plan({

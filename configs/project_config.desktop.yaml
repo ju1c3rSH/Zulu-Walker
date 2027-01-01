@@ -8,8 +8,59 @@
 # The engine is explicit: the runtime has exactly one engine and never
 # falls back to another one silently.
 
-platform: linux                  # desktop hosts use the linux platform package (cv2 + pyserial)
-runtime_mode: "auto"             # "thread" | "process" | "auto"
+platform: linux
+
+domains:
+  core:
+    mode: in_process
+    resources: [uart, battery, display, sysinfo, exit_check, watchdog]
+  vision:
+    mode: process
+    critical: true
+    startup_timeout_s: 15.0
+    heartbeat_timeout_s: 3.0
+    resources: [cameras, ai, canvas]
+    channels:
+      det_results:
+        kind: slot
+        codec: json
+        bytes: 4096
+      det_meta:
+        kind: slot
+        codec: json
+        bytes: 2048
+      preview_frm:
+        kind: frame_slot
+        size_from_camera: main
+      det_cmd:
+        kind: cmd_queue
+        maxlen: 64
+      det_events:
+        kind: event_bridge
+
+modules:
+  - id: zw_battery_module
+    domain: core
+  - id: zw_desktop_panel
+    domain: core
+  - id: zw_opencv_module
+    domain: vision
+
+links:
+  - channel: det_results
+    writers: zw_opencv_module
+    readers: [core, zw_desktop_panel]
+  - channel: det_meta
+    writers: zw_opencv_module
+    readers: [core, zw_desktop_panel]
+  - channel: preview_frm
+    writers: zw_opencv_module
+    readers: [core, zw_desktop_panel]
+  - channel: det_cmd
+    writers: core
+    readers: zw_opencv_module
+  - channel: det_events
+    writers: zw_opencv_module
 
 debug_console_enabled: true     # no Rich TUI on the desktop; the OpenCV window is the view
 display_enabled: true            # keep the display path alive
