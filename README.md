@@ -14,6 +14,8 @@ A modular Python scheduling and vision-control framework for robotics and edge v
 
 ### 1. Run the Default AprilTag 6-DoF Demo on MaixCAM2
 
+![MaixCAM2 AprilTag 6-DoF Demo](docs/assets/apriltag_demo_maixcam2.jpg)
+
 No external neural-network weights are required (`project_config.yaml` defaults to `platform: maixcam2`, `640x480 @60fps`, `apps/apriltag_pose` running at ~58–60 FPS on MaixCAM2).
 
 On the device (MaixPy firmware ships `maix` and `cv2`; install `numpy` and `pyyaml` from `requirements.txt` if needed):
