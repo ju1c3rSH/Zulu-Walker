@@ -13,15 +13,18 @@ from framework.hal.machine import Machine
 from framework.ipc.pipe_channels import PipeCmdReceiver, PipeEventEmitter
 from framework.ipc.shm_slot import ShmDoubleBufferSlot, ShmSeqLockSlot
 from framework.runtime.channels import (
+    ChannelRegistry,
     InProcessCmdChannel,
     InProcessEventBridge,
     InProcessFrameChannel,
     InProcessSlotChannel,
     ShmSlotChannel,
+    build_channel_registry,
 )
 from framework.runtime.descriptor import DomainContext, ModuleDescriptor
 from framework.runtime.runner import DomainRunner
 from framework.runtime.spec import DomainSpec
+from framework.runtime.topology import TopologyPlan
 from utils.cpu_affinity import bind_cores
 
 logger = logging.getLogger(__name__)
@@ -65,6 +68,7 @@ def domain_worker_main(params: dict[str, Any]) -> None:
     raw_config: dict[str, Any] = params["raw_config"]
     hb_shm_name: str = params["hb_shm_name"]
     channel_descriptors: list[dict[str, Any]] = params["channel_descriptors"]
+    topology: TopologyPlan = params["topology"]
     ctl_recv = params["ctl_recv"]
     evt_send = params["evt_send"]
     ppid: int = int(params["ppid"])
@@ -143,13 +147,18 @@ def domain_worker_main(params: dict[str, Any]) -> None:
                 event_bus=None,
                 config=raw_config,
                 runtime=dict(domain_spec.runtime),
-                channels=channels,
+                channels=ChannelRegistry(),
                 wdt_feed=lambda: None,
             )
 
             runner = DomainRunner(domain_spec, descriptors)
             stack.callback(runner.stop)
-            runner.setup(ctx)
+            runner.setup(
+                ctx,
+                channel_resolver=lambda mod_name: build_channel_registry(
+                    mod_name, channels, topology
+                ),
+            )
             runner.start()
 
             now_ns = time.monotonic_ns()
@@ -185,7 +194,7 @@ def domain_worker_main(params: dict[str, Any]) -> None:
                 on_tick=_on_tick,
                 on_heartbeat=_on_heartbeat,
             )
-        except BaseException:
+        except Exception:
             try:
                 emitter.send_raw("ERROR", traceback.format_exc())
             except (BrokenPipeError, EOFError, OSError, ValueError):
@@ -201,6 +210,7 @@ class DomainThreadRunner:
         config_path: str,
         raw_config: dict[str, Any],
         channels: dict[str, Any],
+        topology: TopologyPlan,
         event_bus: Any = None,
         wdt_feed: Optional[Callable[[], None]] = None,
     ) -> None:
@@ -209,6 +219,7 @@ class DomainThreadRunner:
         self._config_path = config_path
         self._raw_config = raw_config
         self._channels = channels
+        self._topology = topology
         self._event_bus = event_bus
         self._wdt_feed = wdt_feed or (lambda: None)
 
@@ -256,7 +267,7 @@ class DomainThreadRunner:
         return self._thread is not None and self._thread.is_alive()
 
     def is_healthy(self, now_ns: Optional[int] = None) -> bool:
-        if not self.is_alive() or self._last_hb_ns <= 0:
+        if not self.is_alive() or self._runtime_error is not None or self._last_hb_ns <= 0:
             return False
         now = time.monotonic_ns() if now_ns is None else int(now_ns)
         timeout_ns = int(self.spec.heartbeat_timeout_s * 1_000_000_000)
@@ -290,12 +301,17 @@ class DomainThreadRunner:
                     event_bus=self._event_bus,
                     config=self._raw_config,
                     runtime=dict(self.spec.runtime),
-                    channels=self._channels,
+                    channels=ChannelRegistry(),
                     wdt_feed=self._wdt_feed,
                 )
                 runner = DomainRunner(self.spec, self._descriptors)
                 stack.callback(runner.stop)
-                runner.setup(ctx)
+                runner.setup(
+                    ctx,
+                    channel_resolver=lambda mod_name: build_channel_registry(
+                        mod_name, self._channels, self._topology
+                    ),
+                )
                 runner.start()
 
                 self._last_hb_ns = time.monotonic_ns()

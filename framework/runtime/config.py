@@ -205,8 +205,17 @@ def _legacy_to_domains(
             kind="frame_slot",
             max_bytes=1280 * 720 * 3,
         )
+        links_list[0] = LinkSpec(
+            channel="det_results",
+            writers=("zw_opencv_module",),
+            readers=("core", "zw_desktop_panel"),
+        )
         links_list.append(
-            LinkSpec(channel="preview_frm", writers=("zw_opencv_module",), readers=("core",))
+            LinkSpec(
+                channel="preview_frm",
+                writers=("zw_opencv_module",),
+                readers=("core", "zw_desktop_panel"),
+            )
         )
 
     vision_runtime = {"opencv_threads": opencv_threads} if opencv_threads else {}
@@ -234,6 +243,8 @@ def _legacy_to_domains(
         {"id": "zw_battery_module", "domain": "core", "enabled": True},
         {"id": "zw_opencv_module", "domain": "vision", "enabled": True},
     ]
+    if display_remote:
+        modules.append({"id": "zw_desktop_panel", "domain": "core", "enabled": True})
     return domains, modules, tuple(links_list)
 
 

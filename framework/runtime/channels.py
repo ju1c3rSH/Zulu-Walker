@@ -179,6 +179,12 @@ class ChannelRegistry:
     def bound_names(self) -> frozenset[str]:
         return self._bound_names
 
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and name in self._bound_names
+
+    def __bool__(self) -> bool:
+        return bool(self._bound_names)
+
     def _lookup(self, table: dict[str, Any], name: str, role: str) -> Any:
         if name in table:
             return table[name]

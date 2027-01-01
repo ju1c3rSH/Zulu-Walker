@@ -93,11 +93,17 @@ class PerceptionModule:
         if ctx.wdt_feed is not None:
             self._vm.set_wdt_feed(ctx.wdt_feed)
 
-        self._results_ch = ctx.channels.get("det_results")
-        if self._results_ch is not None and hasattr(self._results_ch, "bind_codec"):
+        self._results_ch = (
+            ctx.channels.slot_writer("det_results") if "det_results" in ctx.channels else None
+        )
+        if self._results_ch is not None:
             self._results_ch.bind_codec(DetectionCodec())
-        self._frame_ch = ctx.channels.get("preview_frm")
-        self._cmd_ch = ctx.channels.get("det_cmd")
+        self._frame_ch = (
+            ctx.channels.frame_writer("preview_frm") if "preview_frm" in ctx.channels else None
+        )
+        self._cmd_ch = (
+            ctx.channels.cmd_receiver("det_cmd") if "det_cmd" in ctx.channels else None
+        )
 
         self._sinks = SinkGroup()
         display_enabled = bool(cfg.get("display_enabled", True))

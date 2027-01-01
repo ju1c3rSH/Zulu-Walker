@@ -12,6 +12,7 @@ import yaml
 from framework.event_bus import EventBus
 from framework.hal.machine import Machine
 from framework.runtime.config import build_runtime_plan
+from framework.runtime.channels import ChannelRegistry
 from framework.runtime.descriptor import DomainContext
 from framework.runtime.loader import discover_module_descriptor
 from framework.runtime.runner import DomainRunner
@@ -150,7 +151,7 @@ def run_application(config_path: Optional[str] = None) -> None:
         supervisor.start_all(wdt_feed=raw_wdt_feed)
 
         core_descriptors = list(plan.modules_by_domain.get("core", []))
-        if has_panel and "display" in core_spec.resources and all(
+        if display_remote and "display" in core_spec.resources and all(
             d.name != "zw_desktop_panel" for d in core_descriptors
         ):
             core_descriptors.append(discover_module_descriptor("zw_desktop_panel"))
@@ -158,16 +159,18 @@ def run_application(config_path: Optional[str] = None) -> None:
         core_runner = DomainRunner(core_spec, core_descriptors)
         stack.callback(core_runner.stop)
 
+        core_registry = supervisor.registry_for("core")
         core_ctx = DomainContext(
             domain_name="core",
             machine=machine,
             event_bus=bus,
             config=cfg,
             runtime=dict(core_spec.runtime),
-            channels=supervisor.core_channels,
+            channels=core_registry,
             wdt_feed=wdt_feed,
         )
-        core_runner.setup(core_ctx)
+
+        core_runner.setup(core_ctx, channel_resolver=supervisor.registry_for)
 
         panel_mod = core_runner.modules.get("zw_desktop_panel")
         vision_mod = core_runner.modules.get("zw_opencv_module")

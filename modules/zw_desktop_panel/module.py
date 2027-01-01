@@ -6,6 +6,7 @@ from typing import Any, Optional
 from framework.hal.interface.frame import frame_for_display
 from framework.hal.interface.sink import SinkGroup
 from framework.hal.sink import MaixLcdSink
+from framework.runtime.channels import ChannelRegistry
 from framework.runtime.descriptor import DomainContext
 from framework.ui import hud
 from utils.log_util import log_print
@@ -28,21 +29,29 @@ def _create_panel(machine: Any, cfg: dict[str, Any]) -> Any:
     factory = getattr(platform_mod, "create_panel", None)
     if not callable(factory):
         return None
-    disp = cfg.get("display") or {}
-    if not isinstance(disp, dict):
+    disp = cfg.get("display")
+    if disp is None:
         disp = {}
+    elif not isinstance(disp, dict):
+        raise ValueError(f"Invalid 'display' config: expected mapping, got {type(disp).__name__}")
     interval_ms = disp.get("interval_ms")
     if interval_ms is None:
         interval_ms = cfg.get("display_show_interval_ms")
+    width = int(disp.get("width", 640))
+    height = int(disp.get("height", 480))
+    scale = int(disp.get("scale", 2))
+    title = str(disp.get("title", "Zulu-Walker"))
+    headless = bool(disp.get("headless", False))
+    layout_name = str(disp.get("layout", "desktop"))
     try:
         panel = factory(
-            width=int(disp.get("width", 640)),
-            height=int(disp.get("height", 480)),
-            scale=int(disp.get("scale", 2)),
-            title=str(disp.get("title", "Zulu-Walker")),
-            headless=bool(disp.get("headless", False)),
+            width=width,
+            height=height,
+            scale=scale,
+            title=title,
+            headless=headless,
             interval_ms=interval_ms,
-            layout_name=str(disp.get("layout", "desktop")),
+            layout_name=layout_name,
         )
     except Exception as exc:
         log_print(f"[Panel] desktop panel creation failed: {exc}")
@@ -148,10 +157,9 @@ def _panel_content(machine: Any, vm: Any, cfg: dict[str, Any]) -> tuple[Any, lis
 
 class ChannelPanelFeed:
     def __init__(self, results_ch: Any, frame_ch: Optional[Any], machine: Any, cfg: dict[str, Any]) -> None:
-        if hasattr(results_ch, "bind_codec"):
-            from modules.zw_opencv_module.ipc_codec import DetectionCodec
+        from modules.zw_opencv_module.ipc_codec import DetectionCodec
 
-            results_ch.bind_codec(DetectionCodec())
+        results_ch.bind_codec(DetectionCodec())
         self._results_ch = results_ch
         self._frame_ch = frame_ch
         self._machine = machine
@@ -231,6 +239,7 @@ class DesktopPanelModule:
         self._sinks: Optional[SinkGroup] = None
         self._machine: Any = None
         self._cfg: dict[str, Any] = {}
+        self._channels: ChannelRegistry = ChannelRegistry()
 
     @property
     def exit_requested(self) -> bool:
@@ -265,16 +274,16 @@ class DesktopPanelModule:
             )
             self._vm.set_display_cadence_ms(interval_ms)
 
-        if self._panel is not None and ctx.channels and "det_results" in ctx.channels and self._vm is None:
-            self._feed = ChannelPanelFeed(
-                ctx.channels["det_results"],
-                ctx.channels.get("preview_frm"),
-                ctx.machine,
-                self._cfg,
-            )
+        self._channels = ctx.channels
 
     def start(self) -> None:
-        pass
+        if self._panel is not None and self._vm is None and "det_results" in self._channels:
+            self._feed = ChannelPanelFeed(
+                self._channels.slot_reader("det_results"),
+                self._channels.frame_reader("preview_frm") if "preview_frm" in self._channels else None,
+                self._machine,
+                self._cfg,
+            )
 
     def step(self) -> bool:
         if self._panel is not None:
@@ -321,6 +330,10 @@ class DesktopPanelModule:
                 close_fn()
         self._panel = None
         self._feed = None
+        self._sinks = None
+        self._vm = None
+        self._machine = None
+        self._channels = ChannelRegistry()
 
 
 def build_panel_tick(
@@ -329,7 +342,7 @@ def build_panel_tick(
     *,
     panel: Any = None,
     vision_manager: Any = None,
-    channels: Optional[dict[str, Any]] = None,
+    channels: Optional[ChannelRegistry] = None,
 ):
     mod = DesktopPanelModule(panel=panel, vision_manager=vision_manager)
     mod.setup(
@@ -337,7 +350,7 @@ def build_panel_tick(
             domain_name="core",
             machine=machine,
             config=dict(cfg or {}),
-            channels=dict(channels or {}),
+            channels=channels if channels is not None else ChannelRegistry(),
         )
     )
     mod.start()

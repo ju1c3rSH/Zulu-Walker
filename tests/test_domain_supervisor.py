@@ -155,7 +155,11 @@ def test_domain_supervisor_runs_process_domain_and_panel_feed(tmp_path) -> None:
         assert wdt_calls >= 1
         assert sup.all_healthy() is True
 
-        ch = sup.core_channels["det_results"]
+        core_reg = sup.registry_for("core")
+        assert "det_results" in core_reg
+        with pytest.raises(PermissionError):
+            core_reg.slot_writer("det_results")
+        ch = core_reg.slot_reader("det_results")
         ch.bind_codec(DetectionCodec())
 
         latest_snap = None
@@ -171,7 +175,7 @@ def test_domain_supervisor_runs_process_domain_and_panel_feed(tmp_path) -> None:
 
         assert latest_snap is not None
         assert latest_snap.value.frame_serial >= 2
-        assert sup.core_channels["det_cmd"].send(
+        assert core_reg.cmd_sender("det_cmd").send(
             Cmd("DISABLE_TASK", {"pipeline_id": "cam_main", "task_name": "ai_inference"}),
             replace=True,
         )
@@ -204,7 +208,7 @@ def test_domain_supervisor_runs_process_domain_and_panel_feed(tmp_path) -> None:
             ai = None
             display = None
 
-        tick = build_panel_tick(_DummyMachine(), plan.raw_config, panel=_FakePanel(), channels=sup.core_channels)
+        tick = build_panel_tick(_DummyMachine(), plan.raw_config, panel=_FakePanel(), channels=core_reg)
         tick()
         assert compose_calls == 1
 
@@ -223,7 +227,7 @@ def test_domain_supervisor_runs_thread_domain(tmp_path) -> None:
     try:
         sup.start_all()
         assert sup.all_healthy() is True
-        ch = sup.core_channels["det_results"]
+        ch = sup.registry_for("core").slot_reader("det_results")
         deadline = time.monotonic() + 3.0
         snap = None
         while time.monotonic() < deadline:

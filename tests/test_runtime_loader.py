@@ -141,4 +141,56 @@ def test_domain_runner_rolls_back_on_start_failure() -> None:
     with pytest.raises(RuntimeError, match="boom"):
         runner.start()
     runner.stop()
-    assert events == ["good.start", "bad.start", "good.stop"]
+    assert events == ["good.start", "bad.start", "bad.stop", "good.stop"]
+
+
+def test_domain_runner_resolves_per_module_channel_registry(monkeypatch) -> None:
+    from framework.runtime.channels import ChannelRegistry, InProcessSlotChannel
+
+    raw = InProcessSlotChannel()
+    seen: dict[str, ChannelRegistry] = {}
+
+    class _RecorderMod:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def setup(self, ctx: DomainContext) -> None:
+            seen[self._name] = ctx.channels
+
+        def start(self) -> None:
+            pass
+
+        def step(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        "framework.runtime.runner.instantiate_module",
+        lambda desc: _RecorderMod(desc.name),
+    )
+
+    descs = [
+        ModuleDescriptor(name="writer_mod", entrypoint="x:W"),
+        ModuleDescriptor(name="reader_mod", entrypoint="x:R"),
+    ]
+    registries = {
+        "writer_mod": ChannelRegistry(slot_writers={"s": raw}),
+        "reader_mod": ChannelRegistry(slot_readers={"s": raw}),
+    }
+    runner = DomainRunner(DomainSpec(name="core", mode="in_process"), descs)
+    runner.setup(
+        DomainContext(domain_name="core", machine=object()),
+        channel_resolver=registries.__getitem__,
+    )
+
+    assert "s" in seen["writer_mod"]
+    assert "s" in seen["reader_mod"]
+    seen["writer_mod"].slot_writer("s").publish({"ok": True})
+    snap = seen["reader_mod"].slot_reader("s").read()
+    assert snap is not None and snap.value == {"ok": True}
+    with pytest.raises(PermissionError):
+        seen["writer_mod"].slot_reader("s")
+    with pytest.raises(PermissionError):
+        seen["reader_mod"].slot_writer("s")

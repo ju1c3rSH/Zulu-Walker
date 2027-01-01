@@ -35,12 +35,14 @@ class _ProcessDomainHandle:
         config_path: str,
         raw_config: dict[str, Any],
         shm_owner: list[Any],
+        topology: TopologyPlan,
     ) -> None:
         self.spec = domain_spec
         self._descriptors = descriptors
         self._config_path = config_path
         self._raw_config = raw_config
         self._shm_owner = shm_owner
+        self._topology = topology
         self._ctx = multiprocessing.get_context("spawn")
         self._hb_shm: Optional[ShmSeqLockSlot[Any]] = None
         self._ctl_send: Optional[PipeCmdSender] = None
@@ -116,6 +118,7 @@ class _ProcessDomainHandle:
             "raw_config": self._raw_config,
             "hb_shm_name": self._hb_shm.name,
             "channel_descriptors": worker_channel_descriptors,
+            "topology": self._topology,
             "ctl_recv": ctl_recv_conn,
             "evt_send": evt_send_conn,
             "ppid": os.getpid(),
@@ -261,6 +264,7 @@ class DomainSupervisor:
                     config_path=config_path,
                     raw_config=plan.raw_config,
                     shm_owner=self._owned_shms,
+                    topology=self.topology,
                 )
             elif spec.mode == "thread":
                 ch = build_in_process_channels(spec, event_bus=event_bus)
@@ -272,6 +276,7 @@ class DomainSupervisor:
                     config_path=config_path,
                     raw_config=plan.raw_config,
                     channels=ch,
+                    topology=self.topology,
                     event_bus=event_bus,
                     wdt_feed=self._wdt_feed,
                 )

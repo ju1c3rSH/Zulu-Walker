@@ -4,6 +4,7 @@ import logging
 import time
 from typing import Callable, Optional
 
+from framework.runtime.channels import ChannelRegistry
 from framework.runtime.descriptor import DomainContext, ModuleDescriptor, RuntimeModule
 from framework.runtime.loader import filter_by_platform, instantiate_module
 from framework.runtime.spec import DomainSpec
@@ -23,12 +24,30 @@ class DomainRunner:
         self._ordered: list[RuntimeModule] = []
         self._started_modules: list[RuntimeModule] = []
 
-    def setup(self, ctx: DomainContext) -> None:
+    def setup(
+        self,
+        ctx: DomainContext,
+        *,
+        channel_resolver: Optional[Callable[[str], ChannelRegistry]] = None,
+    ) -> None:
         platform_name = getattr(ctx.machine, "platform", None)
         active = filter_by_platform(self._descriptors, platform_name)
         for desc in active:
             mod = instantiate_module(desc)
-            mod.setup(ctx)
+            mod_ctx = (
+                DomainContext(
+                    domain_name=ctx.domain_name,
+                    machine=ctx.machine,
+                    event_bus=ctx.event_bus,
+                    config=ctx.config,
+                    runtime=ctx.runtime,
+                    channels=channel_resolver(desc.name),
+                    wdt_feed=ctx.wdt_feed,
+                )
+                if channel_resolver is not None
+                else ctx
+            )
+            mod.setup(mod_ctx)
             self.modules[desc.name] = mod
             self._ordered.append(mod)
 
@@ -76,11 +95,11 @@ class DomainRunner:
     def stop(self) -> None:
         if not self._started_modules and not self._ordered:
             return
-        started = list(self._started_modules)
+        to_stop = list(self._ordered)
         self._started_modules.clear()
         self._ordered.clear()
         self.modules.clear()
-        for mod in reversed(started):
+        for mod in reversed(to_stop):
             try:
                 mod.stop()
             except Exception:
