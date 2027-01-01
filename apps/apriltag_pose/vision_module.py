@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import time
+from typing import Any, Optional
+
+from apps.apriltag_pose.logic import (
+    CameraIntrinsics,
+    TagPose,
+    detect_apriltags,
+    draw_debug_hud,
+    draw_pose_overlay,
+    make_aruco_detector,
+    solve_apriltag_pose,
+)
+from framework.hal.interface.sink import SinkGroup
+from framework.hal.sink import MaixLcdSink
+from framework.runtime.channels import FrameWriter, SlotWriter
+from framework.runtime.descriptor import DomainContext
+
+
+class AprilTagVisionModule:
+    def __init__(self) -> None:
+        self._camera: Any = None
+        self._detector: Any = None
+        self._obs_writer: Optional[SlotWriter[Any]] = None
+        self._frame_writer: Optional[FrameWriter] = None
+        self._sinks: Optional[SinkGroup] = None
+        self._family: str = "tag36h11"
+        self._tag_size_mm: float = 80.0
+        self._at_cfg: dict[str, Any] = {}
+        self._render_overlay: bool = True
+        self._last_serial: int = 0
+        self._fps: float = 0.0
+        self._fps_win_t0: float = 0.0
+        self._fps_win_count: int = 0
+
+    def setup(self, ctx: DomainContext) -> None:
+        cfg = ctx.config or {}
+        self._at_cfg = dict(cfg.get("apriltag") or {})
+        self._family = str(self._at_cfg.get("family", "tag36h11"))
+        self._tag_size_mm = float(self._at_cfg.get("tag_size_mm", 80.0))
+        self._render_overlay = bool(self._at_cfg.get("render_overlay", True))
+        self._detector = make_aruco_detector(self._family)
+
+        cameras = cfg.get("cameras") or []
+        cam_id = str(self._at_cfg.get("camera_id") or (cameras[0]["camera_id"] if cameras else "main"))
+        self._camera = ctx.machine.camera_hub.get(cam_id)
+        if self._camera is None:
+            raise RuntimeError(f"AprilTagVisionModule: camera '{cam_id}' not found in camera_hub")
+
+        self._obs_writer = (
+            ctx.channels.slot_writer("tag_obs") if "tag_obs" in ctx.channels else None
+        )
+        self._frame_writer = (
+            ctx.channels.frame_writer("preview_frm") if "preview_frm" in ctx.channels else None
+        )
+        self._sinks = SinkGroup()
+        local_display = getattr(ctx.machine, "display", None)
+        if self._frame_writer is None and local_display is not None and bool(cfg.get("display_enabled", True)):
+            interval_ms = cfg.get("display_show_interval_ms")
+            self._sinks.add(MaixLcdSink(local_display, interval_ms=interval_ms))
+        self._fps_win_t0 = time.monotonic()
+        self._fps_win_count = 0
+
+    def start(self) -> None:
+        pass
+
+    def _update_fps(self) -> float:
+        self._fps_win_count += 1
+        now = time.monotonic()
+        dt = now - self._fps_win_t0
+        if dt >= 0.5:
+            self._fps = self._fps_win_count / dt
+            self._fps_win_t0 = now
+            self._fps_win_count = 0
+        return self._fps
+
+    def step(self) -> bool:
+        if self._camera is None:
+            return False
+        frame = self._camera.read_raw()
+        if frame is None:
+            return False
+        serial = int(getattr(self._camera, "frame_serial", 0) or (self._last_serial + 1))
+        self._last_serial = serial
+        fps = self._update_fps()
+        h, w = int(frame.shape[0]), int(frame.shape[1])
+
+        tags = detect_apriltags(frame, self._detector)
+        if self._obs_writer is not None:
+            self._obs_writer.publish(
+                {
+                    "frame_serial": serial,
+                    "frame_width": w,
+                    "frame_height": h,
+                    "vision_fps": round(fps, 1),
+                    "tags": tags,
+                },
+                hb_ns=time.monotonic_ns(),
+            )
+
+        need_render = self._frame_writer is not None or (
+            self._sinks is not None and bool(getattr(self._sinks, "_sinks", ()))
+        )
+        if need_render:
+            vis = frame.copy() if self._render_overlay else frame
+            if self._render_overlay:
+                poses: list[TagPose] = []
+                if tags:
+                    intr = CameraIntrinsics.from_config(self._at_cfg, w, h)
+                    for item in tags:
+                        pose = solve_apriltag_pose(
+                            item["corners"],
+                            self._tag_size_mm,
+                            intr,
+                            tag_id=item["tag_id"],
+                            frame_serial=serial,
+                        )
+                        poses.append(pose)
+                        draw_pose_overlay(vis, item["corners"], pose, intr, self._tag_size_mm)
+                draw_debug_hud(
+                    vis,
+                    poses,
+                    fps=fps,
+                    frame_serial=serial,
+                    family=self._family,
+                    tag_size_mm=self._tag_size_mm,
+                )
+            if self._frame_writer is not None:
+                self._frame_writer.write_frame(vis, serial)
+            elif self._sinks is not None:
+                self._sinks.push(vis)
+                self._sinks.flush()
+
+        return True
+
+    def stop(self) -> None:
+        self._camera = None
+        self._detector = None
+        self._obs_writer = None
+        self._frame_writer = None
+        self._sinks = None

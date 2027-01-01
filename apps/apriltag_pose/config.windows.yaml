@@ -1,0 +1,66 @@
+platform: linux
+
+domains:
+  core:
+    mode: in_process
+    tick_hz: 100
+    resources: [battery, sysinfo, exit_check, watchdog]
+    channels:
+      tag_pose:
+        kind: slot
+        codec: json
+        bytes: 2048
+  vision:
+    mode: process
+    critical: true
+    startup_timeout_s: 15.0
+    heartbeat_timeout_s: 3.0
+    resources: [cameras]
+    channels:
+      tag_obs:
+        kind: slot
+        codec: json
+        bytes: 8192
+      preview_frm:
+        kind: frame_slot
+        size_from_camera: main
+
+modules:
+  - id: apriltag_pose
+    domain: core
+  - id: apriltag_vision
+    domain: vision
+    entrypoint: apps.apriltag_pose.vision_module:AprilTagVisionModule
+
+links:
+  - channel: tag_obs
+    writers: apriltag_vision
+    readers: [core, apriltag_pose]
+  - channel: preview_frm
+    writers: apriltag_vision
+    readers: [core, apriltag_pose]
+  - channel: tag_pose
+    writers: apriltag_pose
+    readers: core
+
+debug_console_enabled: true
+display_enabled: false
+
+cameras:
+  - camera_id: "main"
+    source: 0
+    width: 640
+    height: 480
+    fps: 30
+    camera_stream_queue_size: 2
+
+apriltag:
+  family: tag36h11
+  tag_size_mm: 80.0
+  hfov_deg: 65.0
+  target_id: null
+  ema_alpha: 0.35
+  log_interval_s: 0.25
+  render_overlay: true
+  show_window: true
+  window_title: "Zulu-Walker AprilTag Pose"
