@@ -32,8 +32,18 @@ class ProcessConfig:
     vision_affinity: tuple[int, ...] = (1,)
 
 
+def platform_supports_process(platform: str) -> bool:
+    target = f"framework.hal.platforms.{platform}"
+    try:
+        mod = importlib.import_module(target)
+    except ModuleNotFoundError as exc:
+        if exc.name == target:
+            return True
+        raise
+    return bool(getattr(mod, "SUPPORTS_PROCESS", True))
+
+
 def resolve_runtime_mode(cfg: Optional[dict]) -> str:
-    """Resolve and validate top-level ``runtime_mode`` ('thread' | 'process')."""
     cfg = cfg or {}
     raw = cfg.get("runtime_mode")
     mode = "thread" if raw is None else raw
@@ -42,14 +52,12 @@ def resolve_runtime_mode(cfg: Optional[dict]) -> str:
             f"Invalid runtime_mode={raw!r}; expected one of {_VALID_RUNTIME_MODES}"
         )
     platform = str(cfg.get("platform", "maixcam2"))
+    supports_proc = platform_supports_process(platform)
     if mode == "auto":
-        return "thread" if platform == "maixcam1" else "process"
-    if mode == "process" and platform == "maixcam1":
-        logger.error(
-            "runtime_mode='process' on maixcam1 exceeds its 128 MB RAM budget; refusing startup"
-        )
+        return "process" if supports_proc else "thread"
+    if mode == "process" and not supports_proc:
         raise ValueError(
-            "runtime_mode='process' is not supported on maixcam1 (use 'thread' or 'auto')"
+            f"runtime_mode='process' is not supported on {platform} (use 'thread' or 'auto')"
         )
     return mode
 

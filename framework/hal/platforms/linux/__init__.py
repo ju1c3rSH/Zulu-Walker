@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 from typing import TYPE_CHECKING, Optional
 
 try:
@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from .uart import LinuxUart
 
 logger = logging.getLogger(__name__)
+
+SUPPORTS_PROCESS = True
 
 
 def create_camera(source, width: int = 640, height: int = 480, **kwargs):

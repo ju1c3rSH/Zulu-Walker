@@ -1,42 +1,31 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Callable, Iterable, Optional
 
 from framework.cmd_queue import Cmd, CmdQueue
 
 
 class PipeCmdSender:
-    """Parent-side command pipe sender preserving ``CmdQueue.put(..., replace=...)`` semantics."""
-
     def __init__(self, conn: Any) -> None:
         self._conn = conn
         self._lock = threading.Lock()
         self._closed = False
 
     def send(self, cmd: Cmd, *, replace: bool = False) -> bool:
-        if self._closed or self._conn is None:
-            return False
         with self._lock:
-            if self._closed:
-                return False
-            try:
-                self._conn.send(("CMD", cmd.kind, cmd.payload, bool(replace)))
-                return True
-            except (BrokenPipeError, EOFError, OSError):
-                return False
+            if self._closed or self._conn is None:
+                raise ValueError("PipeCmdSender is closed")
+            self._conn.send(("CMD", cmd.kind, cmd.payload, bool(replace)))
+            return True
 
     def send_control(self, kind: str, payload: Any = None) -> bool:
-        if self._closed or self._conn is None:
-            return False
         with self._lock:
-            if self._closed:
-                return False
-            try:
-                self._conn.send(("CTL", kind, payload, False))
-                return True
-            except (BrokenPipeError, EOFError, OSError):
-                return False
+            if self._closed or self._conn is None:
+                raise ValueError("PipeCmdSender is closed")
+            self._conn.send(("CTL", kind, payload, False))
+            return True
 
     def close(self) -> None:
         with self._lock:
@@ -50,8 +39,6 @@ class PipeCmdSender:
 
 
 class PipeCmdReceiver:
-    """Worker-side command pipe reader draining into a local ``CmdQueue``."""
-
     def __init__(self, conn: Any) -> None:
         self._conn = conn
         self.eof = False
@@ -87,8 +74,6 @@ class PipeCmdReceiver:
 
 
 class PipeEventEmitter:
-    """Worker-side event emitter forwarding whitelisted discrete events to core."""
-
     def __init__(
         self,
         conn: Any,
@@ -108,21 +93,18 @@ class PipeEventEmitter:
         if self._allowlist is not None:
             name = event if isinstance(event, str) else type(event).__name__
             if name not in self._allowlist:
-                return False
+                raise ValueError(f"Event {name!r} is not in allowlist")
         return self._send("EVT", event)
 
     def send_raw(self, kind: str, payload: Any = None) -> bool:
         return self._send(kind, payload)
 
     def _send(self, kind: str, payload: Any) -> bool:
-        if self._conn is None:
-            return False
         with self._lock:
-            try:
-                self._conn.send((kind, payload))
-                return True
-            except (BrokenPipeError, EOFError, OSError):
-                return False
+            if self._conn is None:
+                raise ValueError("PipeEventEmitter is closed")
+            self._conn.send((kind, payload))
+            return True
 
     def close(self) -> None:
         with self._lock:
@@ -135,8 +117,6 @@ class PipeEventEmitter:
 
 
 class PipeEventReceiver:
-    """Core-side pipe reader dispatching discrete events into ``EventBus``."""
-
     def __init__(self, conn: Any) -> None:
         self._conn = conn
         self.eof = False
@@ -147,11 +127,18 @@ class PipeEventReceiver:
         event_bus: Any = None,
         on_log: Optional[Callable[[Any], None]] = None,
         on_error: Optional[Callable[[Any], None]] = None,
+        max_msgs: int = 256,
+        max_time_ns: int = 2_000_000,
     ) -> int:
+        if max_msgs <= 0:
+            raise ValueError("max_msgs must be > 0")
         if self._conn is None or self.eof:
             return 0
         count = 0
-        while True:
+        deadline = time.monotonic_ns() + max_time_ns if max_time_ns > 0 else 0
+        while count < max_msgs:
+            if deadline and count > 0 and time.monotonic_ns() >= deadline:
+                break
             try:
                 if not self._conn.poll(0):
                     break

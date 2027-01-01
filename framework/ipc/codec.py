@@ -8,16 +8,12 @@ T = TypeVar("T")
 
 @runtime_checkable
 class SlotCodec(Protocol[T]):
-    """Binary serializer/deserializer writing directly into shared memory."""
-
     def encode(self, value: T, dst: memoryview) -> int: ...
 
     def decode(self, src: memoryview) -> T: ...
 
 
 class JsonSlotCodec:
-    """UTF-8 JSON codec for small structured slot payloads."""
-
     def encode(self, value: Any, dst: memoryview) -> int:
         raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         if len(raw) > len(dst):
@@ -32,8 +28,6 @@ class JsonSlotCodec:
 
 
 class BytesSlotCodec:
-    """Zero-overhead raw bytes codec."""
-
     def encode(self, value: bytes | bytearray | memoryview, dst: memoryview) -> int:
         view = memoryview(value).cast("B")
         n = len(view)
@@ -46,9 +40,8 @@ class BytesSlotCodec:
         return bytes(src)
 
 
-def resolve_slot_codec(codec: str | SlotCodec[Any] | None) -> SlotCodec[Any]:
-    """Resolve a codec name or instance into a ``SlotCodec``."""
-    if codec is None or codec in ("auto", "json"):
+def resolve_slot_codec(codec: str | SlotCodec[Any]) -> SlotCodec[Any]:
+    if codec == "json":
         return JsonSlotCodec()
     if codec == "bytes":
         return BytesSlotCodec()

@@ -87,7 +87,13 @@ def domain_worker_main(params: dict[str, Any]) -> None:
         evt_send,
         allowlist=None if (unbounded_events or not allow_events) else allow_events,
     )
-    set_log_forwarder(lambda msg: emitter.send_raw("LOG", msg))
+    def _forward_log(msg: str) -> None:
+        try:
+            emitter.send_raw("LOG", msg)
+        except (BrokenPipeError, EOFError, OSError, ValueError):
+            pass
+
+    set_log_forwarder(_forward_log)
     bind_cores(domain_spec.cores, f"domain:{domain_spec.name}")
 
     ctl_receiver = PipeCmdReceiver(ctl_recv)
@@ -104,15 +110,17 @@ def domain_worker_main(params: dict[str, Any]) -> None:
             resources=domain_spec.resources,
             cfg=raw_config,
         )
-        hb_shm = ShmSeqLockSlot(name=hb_shm_name, create=False)
+        hb_shm = ShmSeqLockSlot(name=hb_shm_name, codec="bytes", create=False)
 
         channels: dict[str, Any] = {}
         for info in channel_descriptors:
             cname = info["name"]
             ckind = info["kind"]
             if ckind == "slot":
-                shm = ShmSeqLockSlot(name=info["shm_name"], create=False)
-                ch = ShmSlotChannel(shm, codec_spec=info.get("codec", "auto"))
+                codec_spec = info.get("codec", "json")
+                base_codec = codec_spec if codec_spec in ("json", "bytes") else "bytes"
+                shm = ShmSeqLockSlot(name=info["shm_name"], codec=base_codec, create=False)
+                ch = ShmSlotChannel(shm, codec_spec=codec_spec)
                 opened_channels.append(ch)
                 channels[cname] = ch
             elif ckind == "frame_slot":
@@ -182,7 +190,10 @@ def domain_worker_main(params: dict[str, Any]) -> None:
 
             time.sleep(0 if any_work else domain_spec.tick_idle_s)
     except Exception:
-        emitter.send_raw("ERROR", traceback.format_exc())
+        try:
+            emitter.send_raw("ERROR", traceback.format_exc())
+        except (BrokenPipeError, EOFError, OSError, ValueError):
+            pass
     finally:
         set_log_forwarder(None)
         for mod in reversed(modules):
@@ -347,14 +358,9 @@ def build_in_process_channels(
     domain_spec: DomainSpec,
     *,
     event_bus: Any = None,
-    condition_flags: Optional[dict[str, bool]] = None,
 ) -> dict[str, Any]:
-    """Allocate in-process channel endpoints for an ``in_process`` or ``thread`` domain."""
-    flags = condition_flags or {}
     channels: dict[str, Any] = {}
     for ch_name, ch_spec in domain_spec.channels.items():
-        if ch_spec.enabled_when and not flags.get(ch_spec.enabled_when, False):
-            continue
         if ch_spec.kind == "slot":
             channels[ch_name] = InProcessSlotChannel()
         elif ch_spec.kind == "frame_slot":
