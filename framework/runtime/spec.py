@@ -23,6 +23,7 @@ class ChannelSpec:
     codec: str = "json"
     bytes: int = 4096
     max_bytes: int = 1280 * 720 * 3
+    size_from_camera: Optional[str] = None
     maxlen: int = 64
     events: tuple[str, ...] = ()
 

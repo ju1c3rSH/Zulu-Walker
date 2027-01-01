@@ -106,7 +106,7 @@ def run_application(config_path: Optional[str] = None) -> None:
     platform = str(cfg.get("platform", "maixcam2"))
     has_panel = _has_desktop_panel(platform)
     display_remote = has_panel and bool(cfg.get("display_enabled", True))
-    plan = build_runtime_plan(cfg, display_remote=display_remote)
+    plan = build_runtime_plan(cfg)
     core_spec = plan.domains["core"]
 
     DebugConsole.set_global_enabled(cfg.get("debug_console_enabled", True))

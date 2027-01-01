@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 
-from framework.hal.machine import (
-    parse_process_config,
-    platform_supports_process,
-    resolve_runtime_mode,
-)
+from framework.hal.machine import platform_supports_process
 from framework.runtime.descriptor import IsolationMode, ModuleDescriptor
 from framework.runtime.loader import (
     discover_module_descriptor,
@@ -15,6 +11,7 @@ from framework.runtime.loader import (
     sort_by_depends_on,
 )
 from framework.runtime.resources import (
+    parse_custom_resources,
     validate_domain_resources,
     validate_module_resources,
     validate_resource_names,
@@ -49,7 +46,30 @@ def _resolve_domain_mode(raw_mode: Any, platform: str, domain_name: str) -> Isol
     return mode  # type: ignore[return-value]
 
 
-def _parse_channels(raw_channels: Any, domain_name: str) -> dict[str, ChannelSpec]:
+def _camera_frame_bytes(cameras: Any, camera_id: str, owner: str) -> int:
+    if not isinstance(cameras, list):
+        raise ValueError(f"{owner}: size_from_camera='{camera_id}' requires top-level 'cameras' list")
+    for cam in cameras:
+        if isinstance(cam, Mapping) and str(cam.get("camera_id", "")) == camera_id:
+            raw_w = cam.get("width")
+            raw_h = cam.get("height")
+            raw_ch = cam.get("channels")
+            w = 0 if raw_w is None else int(raw_w)
+            h = 0 if raw_h is None else int(raw_h)
+            ch = 3 if raw_ch is None else int(raw_ch)
+            if w <= 0 or h <= 0 or ch <= 0:
+                raise ValueError(
+                    f"{owner}: camera '{camera_id}' has invalid dimensions ({w}x{h}x{ch})"
+                )
+            return w * h * ch
+    raise ValueError(f"{owner}: size_from_camera='{camera_id}' not found in 'cameras'")
+
+
+def _parse_channels(
+    raw_channels: Any,
+    domain_name: str,
+    cameras: Any,
+) -> dict[str, ChannelSpec]:
     if raw_channels is None:
         return {}
     if not isinstance(raw_channels, Mapping):
@@ -64,13 +84,30 @@ def _parse_channels(raw_channels: Any, domain_name: str) -> dict[str, ChannelSpe
                 f"Invalid kind={kind!r} for channel '{domain_name}.{ch_name}'; "
                 f"expected {_VALID_CHANNEL_KINDS}"
             )
+        owner = f"Channel '{domain_name}.{ch_name}'"
+        has_max = raw.get("max_bytes") is not None
+        raw_sfc = raw.get("size_from_camera")
+        size_from_camera: Optional[str] = None
+        if raw_sfc is not None:
+            if kind != "frame_slot":
+                raise ValueError(f"{owner}: 'size_from_camera' is only valid for frame_slot channels")
+            size_from_camera = str(raw_sfc).strip()
+            if not size_from_camera:
+                raise ValueError(f"{owner}: 'size_from_camera' must be non-empty")
+        if kind == "frame_slot" and has_max and size_from_camera is not None:
+            raise ValueError(f"{owner}: specify either 'max_bytes' or 'size_from_camera', not both")
+        if kind == "frame_slot" and size_from_camera is not None:
+            max_bytes = max(4096, _camera_frame_bytes(cameras, size_from_camera, owner))
+        else:
+            max_bytes = max(4096, int(raw.get("max_bytes", 1280 * 720 * 3)))
         events_raw = raw.get("events") or ()
         parsed[str(ch_name)] = ChannelSpec(
             name=str(ch_name),
             kind=kind,  # type: ignore[arg-type]
             codec=str(raw.get("codec", "json")),
             bytes=max(64, int(raw.get("bytes", 4096))),
-            max_bytes=max(4096, int(raw.get("max_bytes", 1280 * 720 * 3))),
+            max_bytes=max_bytes,
+            size_from_camera=size_from_camera,
             maxlen=max(1, int(raw.get("maxlen", 64))),
             events=tuple(str(e) for e in events_raw),
         )
@@ -111,7 +148,14 @@ def _parse_links(raw_links: Any) -> tuple[LinkSpec, ...]:
     return tuple(parsed)
 
 
-def _parse_domain_spec(name: str, raw: Mapping[str, Any], platform: str) -> DomainSpec:
+def _parse_domain_spec(
+    name: str,
+    raw: Mapping[str, Any],
+    platform: str,
+    cameras: Any,
+    extra_exclusive: Iterable[str],
+    extra_shared: Iterable[str],
+) -> DomainSpec:
     mode = _resolve_domain_mode(raw.get("mode"), platform, name)
     cores = validate_cores(raw.get("cores"), label=f"domain '{name}'")
     startup_timeout_s = float(raw.get("startup_timeout_s", 15.0))
@@ -131,9 +175,14 @@ def _parse_domain_spec(name: str, raw: Mapping[str, Any], platform: str) -> Doma
         raise ValueError(
             f"domain '{name}'.restart_policy must be in {_VALID_RESTART_POLICIES}, got {restart_policy!r}"
         )
-    resources = validate_resource_names(raw.get("resources") or (), owner=f"domain '{name}'")
+    resources = validate_resource_names(
+        raw.get("resources") or (),
+        owner=f"domain '{name}'",
+        extra_exclusive=extra_exclusive,
+        extra_shared=extra_shared,
+    )
     runtime_cfg = dict(raw.get("runtime") or {})
-    channels = _parse_channels(raw.get("channels"), name)
+    channels = _parse_channels(raw.get("channels"), name, cameras)
     return DomainSpec(
         name=name,
         mode=mode,
@@ -151,151 +200,39 @@ def _parse_domain_spec(name: str, raw: Mapping[str, Any], platform: str) -> Doma
     )
 
 
-def _legacy_to_domains(
-    cfg: dict[str, Any],
-    display_remote: bool,
-) -> tuple[dict[str, DomainSpec], list[dict[str, Any]], tuple[LinkSpec, ...]]:
-    runtime_mode = resolve_runtime_mode(cfg)
-    proc_cfg = parse_process_config(cfg)
-    opencv_threads = (cfg.get("cpu_affinity") or {}).get("opencv_threads")
-
-    if runtime_mode == "thread":
-        core_resources = (
-            "cameras",
-            "ai",
-            "canvas",
-            "display",
-            "uart",
-            "battery",
-            "sysinfo",
-            "exit_check",
-            "watchdog",
-        )
-        core_runtime = {"opencv_threads": opencv_threads} if opencv_threads else {}
-        domains = {
-            "core": DomainSpec(
-                name="core",
-                mode="in_process",
-                cores=(),
-                tick_delay_s=max(0.0, float(cfg.get("main_loop_delay_s", 0.005))),
-                runtime=core_runtime,
-                resources=core_resources,
-                channels={
-                    "det_results": ChannelSpec(name="det_results", kind="slot"),
-                    "det_meta": ChannelSpec(name="det_meta", kind="slot", codec="json", bytes=2048),
-                    "det_cmd": ChannelSpec(name="det_cmd", kind="cmd_queue"),
-                },
-            )
-        }
-        modules = [
-            {"id": "zw_opencv_module", "domain": "core", "enabled": True},
-            {"id": "zw_battery_module", "domain": "core", "enabled": True},
-        ]
-        links = (
-            LinkSpec(channel="det_results", writers=("zw_opencv_module",), readers=("core",)),
-            LinkSpec(channel="det_meta", writers=("zw_opencv_module",), readers=("core",)),
-            LinkSpec(channel="det_cmd", writers=("core",), readers=("zw_opencv_module",)),
-        )
-        return domains, modules, links
-
-    core_resources_list = ["uart", "battery", "sysinfo", "exit_check", "watchdog"]
-    vision_resources_list = ["cameras", "ai", "canvas"]
-    if display_remote:
-        core_resources_list.append("display")
-    else:
-        vision_resources_list.append("display")
-
-    vision_channels: dict[str, ChannelSpec] = {
-        "det_results": ChannelSpec(name="det_results", kind="slot", codec="json", bytes=4096),
-        "det_meta": ChannelSpec(name="det_meta", kind="slot", codec="json", bytes=2048),
-        "det_cmd": ChannelSpec(name="det_cmd", kind="cmd_queue", maxlen=64),
-        "det_events": ChannelSpec(name="det_events", kind="event_bridge"),
-    }
-    links_list = [
-        LinkSpec(channel="det_results", writers=("zw_opencv_module",), readers=("core",)),
-        LinkSpec(channel="det_meta", writers=("zw_opencv_module",), readers=("core",)),
-        LinkSpec(channel="det_cmd", writers=("core",), readers=("zw_opencv_module",)),
-        LinkSpec(channel="det_events", writers=("zw_opencv_module",)),
-    ]
-    if display_remote:
-        vision_channels["preview_frm"] = ChannelSpec(
-            name="preview_frm",
-            kind="frame_slot",
-            max_bytes=1280 * 720 * 3,
-        )
-        links_list[0] = LinkSpec(
-            channel="det_results",
-            writers=("zw_opencv_module",),
-            readers=("core", "zw_desktop_panel"),
-        )
-        links_list.append(
-            LinkSpec(
-                channel="preview_frm",
-                writers=("zw_opencv_module",),
-                readers=("core", "zw_desktop_panel"),
-            )
-        )
-
-    vision_runtime = {"opencv_threads": opencv_threads} if opencv_threads else {}
-    domains = {
-        "core": DomainSpec(
-            name="core",
-            mode="in_process",
-            cores=validate_cores(proc_cfg.control_affinity, label="domain 'core'"),
-            tick_delay_s=max(0.0, float(cfg.get("main_loop_delay_s", 0.005))),
-            resources=tuple(core_resources_list),
-        ),
-        "vision": DomainSpec(
-            name="vision",
-            mode="process",
-            cores=validate_cores(proc_cfg.vision_affinity, label="domain 'vision'"),
-            critical=True,
-            startup_timeout_s=proc_cfg.startup_timeout_s,
-            heartbeat_timeout_s=proc_cfg.heartbeat_timeout_s,
-            runtime=vision_runtime,
-            resources=tuple(vision_resources_list),
-            channels=vision_channels,
-        ),
-    }
-    modules = [
-        {"id": "zw_battery_module", "domain": "core", "enabled": True},
-        {"id": "zw_opencv_module", "domain": "vision", "enabled": True},
-    ]
-    if display_remote:
-        modules.append({"id": "zw_desktop_panel", "domain": "core", "enabled": True})
-    return domains, modules, tuple(links_list)
-
-
 def build_runtime_plan(
     cfg: Optional[dict[str, Any]],
     *,
     modules_dir: Optional[Path] = None,
-    display_remote: bool = False,
 ) -> RuntimePlan:
     cfg_dict = dict(cfg or {})
     platform = str(cfg_dict.get("platform", "maixcam2"))
+    extra_exc, extra_shd = parse_custom_resources(cfg_dict.get("custom_resources"))
 
     raw_domains = cfg_dict.get("domains")
     if raw_domains is None:
-        domains, raw_modules, links = _legacy_to_domains(cfg_dict, display_remote)
-        if cfg_dict.get("modules") is not None:
-            raw_modules = list(cfg_dict.get("modules") or [])
-        if cfg_dict.get("links") is not None:
-            links = _parse_links(cfg_dict.get("links"))
-    else:
-        if not isinstance(raw_domains, Mapping):
-            raise ValueError("Invalid 'domains' section: expected mapping")
-        domains = {}
-        for dname, draw in raw_domains.items():
-            if not isinstance(draw, Mapping):
-                raise ValueError(f"Domain '{dname}' config must be a mapping")
-            domains[str(dname)] = _parse_domain_spec(str(dname), draw, platform)
-        if "core" not in domains:
-            domains["core"] = DomainSpec(name="core", mode="in_process")
-        raw_modules = list(cfg_dict.get("modules") or [])
-        links = _parse_links(cfg_dict.get("links"))
+        raise ValueError("Config missing required 'domains' section")
+    if not isinstance(raw_domains, Mapping):
+        raise ValueError("Invalid 'domains' section: expected mapping")
 
-    validate_domain_resources({name: spec.resources for name, spec in domains.items()})
+    cameras = cfg_dict.get("cameras")
+    domains: dict[str, DomainSpec] = {}
+    for dname, draw in raw_domains.items():
+        if not isinstance(draw, Mapping):
+            raise ValueError(f"Domain '{dname}' config must be a mapping")
+        domains[str(dname)] = _parse_domain_spec(
+            str(dname), draw, platform, cameras, extra_exc, extra_shd
+        )
+    if "core" not in domains:
+        domains["core"] = DomainSpec(name="core", mode="in_process")
+    raw_modules = list(cfg_dict.get("modules") or [])
+    links = _parse_links(cfg_dict.get("links"))
+
+    validate_domain_resources(
+        {name: spec.resources for name, spec in domains.items()},
+        extra_exclusive=extra_exc,
+        extra_shared=extra_shd,
+    )
 
     grouped: dict[str, list[ModuleDescriptor]] = {name: [] for name in domains}
     for entry in raw_modules:
@@ -324,7 +261,13 @@ def build_runtime_plan(
             raise ValueError(
                 f"Module '{desc.name}' assigned to unknown domain '{target_domain}'"
             )
-        validate_module_resources(desc, target_domain, domains[target_domain].resources)
+        validate_module_resources(
+            desc,
+            target_domain,
+            domains[target_domain].resources,
+            extra_exclusive=extra_exc,
+            extra_shared=extra_shd,
+        )
         grouped[target_domain].append(desc)
 
     for domain_name, descs in grouped.items():

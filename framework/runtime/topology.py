@@ -117,9 +117,22 @@ def validate_topology(plan: RuntimePlan) -> TopologyPlan:
         for r in readers:
             endpoint_roles.setdefault(r, {})[ch_name] = "read"
 
-    for ch_name in channel_specs:
+    for ch_name, spec in channel_specs.items():
         if ch_name not in linked_channels:
             raise TopologyError(f"Orphan channel '{ch_name}' has no link declared")
+        if spec.kind == "slot" and spec.codec not in ("json", "bytes"):
+            from framework.runtime.channels import _load_codec
+
+            try:
+                codec = _load_codec(spec.codec)
+            except Exception as exc:
+                raise TopologyError(
+                    f"Channel '{ch_name}' has invalid codec {spec.codec!r}: {exc}"
+                ) from exc
+            if not (callable(getattr(codec, "encode", None)) and callable(getattr(codec, "decode", None))):
+                raise TopologyError(
+                    f"Channel '{ch_name}' codec {spec.codec!r} must implement encode() and decode()"
+                )
 
     return TopologyPlan(
         channel_specs=channel_specs,
