@@ -76,6 +76,7 @@ class AprilTagPoseModule:
                     h = int(val.get("frame_height", 0))
                     serial = int(val.get("frame_serial", 0))
                     fps = float(val.get("vision_fps", 0.0))
+                    det_ms = float(val.get("det_ms", 0.0))
                     raw_tags = val.get("tags") or ()
                     now = time.monotonic()
                     if w > 0 and h > 0 and raw_tags:
@@ -99,7 +100,7 @@ class AprilTagPoseModule:
                             if self._log_interval_s <= 0.0 or (now - self._last_log_at) >= self._log_interval_s:
                                 self._last_log_at = now
                                 log_print(
-                                    f"[AprilTag] #{serial} fps={fps:.1f} tags={len(solved)} id={primary.tag_id} "
+                                    f"[AprilTag] #{serial} fps={fps:.1f} det={det_ms:.1f}ms tags={len(solved)} id={primary.tag_id} "
                                     f"dist={primary.distance_mm / 10.0:.1f}cm "
                                     f"az={primary.azimuth_deg:+.1f}deg el={primary.elevation_deg:+.1f}deg "
                                     f"xyz=({primary.x_mm:+.0f},{primary.y_mm:+.0f},{primary.z_mm:.0f})mm "
@@ -109,7 +110,7 @@ class AprilTagPoseModule:
                     elif self._had_target or (now - self._last_log_at) >= max(1.0, self._log_interval_s * 4.0):
                         self._had_target = False
                         self._last_log_at = now
-                        log_print(f"[AprilTag] #{serial} fps={fps:.1f} no tag detected")
+                        log_print(f"[AprilTag] #{serial} fps={fps:.1f} det={det_ms:.1f}ms no tag detected")
 
         if self._show_window and self._frame_reader is not None:
             f_out = self._frame_reader.read_frame(self._seen_frame_seq)

@@ -13,7 +13,7 @@ _APRILTAG_DICTS = {
     "tag16h5": cv2.aruco.DICT_APRILTAG_16h5,
 }
 
-_SUBPIX_CRITERIA = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 0.05)
+_SUBPIX_CRITERIA = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 10, 0.08)
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,40 +109,50 @@ def make_aruco_detector(
     family: str = "tag36h11",
     *,
     fast_mode: bool = True,
+    max_tag_id: Optional[int] = 32,
 ) -> cv2.aruco.ArucoDetector:
     if family not in _APRILTAG_DICTS:
         raise ValueError(f"Unsupported AprilTag family {family!r}; expected {sorted(_APRILTAG_DICTS)}")
     dictionary = cv2.aruco.getPredefinedDictionary(_APRILTAG_DICTS[family])
+    if max_tag_id is not None:
+        if max_tag_id <= 0:
+            raise ValueError(f"max_tag_id must be > 0, got {max_tag_id}")
+        if max_tag_id < len(dictionary.bytesList):
+            dictionary.bytesList = np.ascontiguousarray(dictionary.bytesList[:max_tag_id])
+
     params = cv2.aruco.DetectorParameters()
     if fast_mode:
         params.adaptiveThreshWinSizeMin = 11
         params.adaptiveThreshWinSizeMax = 11
         params.adaptiveThreshWinSizeStep = 10
         params.minMarkerPerimeterRate = 0.05
+        params.maxMarkerPerimeterRate = 3.0
+        params.polygonalApproxAccuracyRate = 0.06
+        params.errorCorrectionRate = 0.2
     else:
         params.adaptiveThreshWinSizeMin = 7
         params.adaptiveThreshWinSizeMax = 21
         params.adaptiveThreshWinSizeStep = 14
         params.minMarkerPerimeterRate = 0.04
-    params.polygonalApproxAccuracyRate = 0.05
+        params.polygonalApproxAccuracyRate = 0.05
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE
     return cv2.aruco.ArucoDetector(dictionary, params)
 
 
-def _to_gray(img: np.ndarray, is_rgb: bool) -> np.ndarray:
+def _extract_luma(img: np.ndarray, stride: int) -> np.ndarray:
     if img.ndim == 2:
-        return img
-    if img.ndim == 3:
-        code = cv2.COLOR_RGB2GRAY if is_rgb else cv2.COLOR_BGR2GRAY
-        return cv2.cvtColor(img, code)
-    raise ValueError(f"Expected 2D or 3D image, got shape {img.shape}")
+        view = img[::stride, ::stride] if stride > 1 else img
+    elif img.ndim == 3:
+        view = img[::stride, ::stride, 1] if stride > 1 else img[:, :, 1]
+    else:
+        raise ValueError(f"Expected 2D or 3D image, got shape {img.shape}")
+    return np.ascontiguousarray(view)
 
 
 def _refine_corners_local(
     frame: np.ndarray,
     pts: np.ndarray,
-    is_rgb: bool,
-    pad: int = 12,
+    pad: int = 10,
 ) -> np.ndarray:
     h, w = int(frame.shape[0]), int(frame.shape[1])
     x0 = max(0, int(math.floor(float(np.min(pts[:, 0])))) - pad)
@@ -151,7 +161,7 @@ def _refine_corners_local(
     y1 = min(h, int(math.ceil(float(np.max(pts[:, 1])))) + pad)
     if (x1 - x0) < 12 or (y1 - y0) < 12:
         return pts
-    crop_gray = _to_gray(frame[y0:y1, x0:x1], is_rgb)
+    crop_gray = _extract_luma(frame[y0:y1, x0:x1], stride=1)
     local_pts = np.ascontiguousarray(pts - np.array([x0, y0], dtype=np.float32), dtype=np.float32).reshape(-1, 1, 2)
     cv2.cornerSubPix(crop_gray, local_pts, (5, 5), (-1, -1), _SUBPIX_CRITERIA)
     return local_pts.reshape(4, 2) + np.array([x0, y0], dtype=np.float32)
@@ -162,7 +172,6 @@ def _detect_in_patch(
     detector: cv2.aruco.ArucoDetector,
     *,
     scale: float,
-    is_rgb: bool,
     offset_x: int,
     offset_y: int,
     full_frame: np.ndarray,
@@ -170,14 +179,20 @@ def _detect_in_patch(
 ) -> list[dict[str, Any]]:
     ph, pw = int(patch.shape[0]), int(patch.shape[1])
     if scale < 1.0:
-        dw = max(32, int(round(pw * scale)))
-        dh = max(32, int(round(ph * scale)))
-        small = cv2.resize(patch, (dw, dh), interpolation=cv2.INTER_NEAREST)
-        det_gray = _to_gray(small, is_rgb)
-        sx = pw / float(dw)
-        sy = ph / float(dh)
+        stride = max(1, int(round(1.0 / scale)))
+        if stride >= 2 and (pw // stride) >= 32 and (ph // stride) >= 32:
+            det_gray = _extract_luma(patch, stride=stride)
+            sx = float(stride)
+            sy = float(stride)
+        else:
+            dw = max(32, int(round(pw * scale)))
+            dh = max(32, int(round(ph * scale)))
+            luma = _extract_luma(patch, stride=1)
+            det_gray = cv2.resize(luma, (dw, dh), interpolation=cv2.INTER_NEAREST)
+            sx = pw / float(dw)
+            sy = ph / float(dh)
     else:
-        det_gray = _to_gray(patch, is_rgb)
+        det_gray = _extract_luma(patch, stride=1)
         sx = 1.0
         sy = 1.0
 
@@ -189,7 +204,7 @@ def _detect_in_patch(
     out: list[dict[str, Any]] = []
     for marker_corners, marker_id in zip(corners_list, ids.flatten()):
         pts = marker_corners.reshape(4, 2).astype(np.float32)
-        if scale < 1.0:
+        if sx != 1.0 or sy != 1.0:
             pts[:, 0] *= sx
             pts[:, 1] *= sy
         if offset_x or offset_y:
@@ -198,7 +213,7 @@ def _detect_in_patch(
         pts[:, 0] = np.clip(pts[:, 0], 0.0, float(fw - 1))
         pts[:, 1] = np.clip(pts[:, 1], 0.0, float(fh - 1))
         if refine_subpix:
-            pts = _refine_corners_local(full_frame, pts, is_rgb)
+            pts = _refine_corners_local(full_frame, pts)
         out.append({
             "tag_id": int(marker_id),
             "corners": [[float(x), float(y)] for x, y in pts],
@@ -211,8 +226,8 @@ def compute_tracking_roi(
     frame_w: int,
     frame_h: int,
     *,
-    margin_scale: float = 2.0,
-    min_side: int = 120,
+    margin_scale: float = 1.8,
+    min_side: int = 110,
 ) -> Optional[tuple[int, int, int, int]]:
     if not tags or frame_w <= 0 or frame_h <= 0:
         return None
@@ -232,7 +247,7 @@ def compute_tracking_roi(
     y0 = max(0, int(math.floor(cy - half_h)))
     x1 = min(frame_w, int(math.ceil(cx + half_w)))
     y1 = min(frame_h, int(math.ceil(cy + half_h)))
-    if (x1 - x0) * (y1 - y0) >= int(frame_w * frame_h * 0.65):
+    if (x1 - x0) * (y1 - y0) >= int(frame_w * frame_h * 0.55):
         return None
     return (x0, y0, x1, y1)
 
@@ -246,6 +261,7 @@ def detect_apriltags(
     refine_subpix: bool = True,
     roi: Optional[tuple[int, int, int, int]] = None,
 ) -> list[dict[str, Any]]:
+    del is_rgb
     if not (0.0 < detect_scale <= 1.0):
         raise ValueError(f"detect_scale must be in (0, 1], got {detect_scale}")
     if frame.ndim not in (2, 3):
@@ -256,12 +272,11 @@ def detect_apriltags(
         if (rx1 - rx0) >= 32 and (ry1 - ry0) >= 32:
             crop = frame[ry0:ry1, rx0:rx1]
             max_side = max(rx1 - rx0, ry1 - ry0)
-            roi_scale = min(1.0, 160.0 / float(max_side))
+            roi_scale = min(1.0, 128.0 / float(max_side))
             found = _detect_in_patch(
                 crop,
                 detector,
                 scale=roi_scale,
-                is_rgb=is_rgb,
                 offset_x=rx0,
                 offset_y=ry0,
                 full_frame=frame,
@@ -274,7 +289,6 @@ def detect_apriltags(
         frame,
         detector,
         scale=detect_scale,
-        is_rgb=is_rgb,
         offset_x=0,
         offset_y=0,
         full_frame=frame,
@@ -399,16 +413,22 @@ class PoseSmoother:
         return smoothed
 
 
+def _color(bgr: tuple[int, int, int], is_rgb: bool) -> tuple[int, int, int]:
+    return (bgr[2], bgr[1], bgr[0]) if is_rgb else bgr
+
+
 def draw_pose_overlay(
-    frame_bgr: np.ndarray,
+    frame: np.ndarray,
     corners: Sequence[Sequence[float]],
     pose: TagPose,
     intrinsics: CameraIntrinsics,
     tag_size_mm: float,
+    *,
+    is_rgb: bool = False,
 ) -> np.ndarray:
     pts = np.asarray(corners, dtype=np.int32).reshape(4, 2)
-    cv2.polylines(frame_bgr, [pts], isClosed=True, color=(0, 255, 0), thickness=2)
-    cv2.circle(frame_bgr, tuple(pts[0]), 4, (0, 255, 255), -1)
+    cv2.polylines(frame, [pts], isClosed=True, color=_color((0, 255, 0), is_rgb), thickness=2)
+    cv2.circle(frame, tuple(pts[0]), 4, _color((0, 255, 255), is_rgb), -1)
 
     axis_len = tag_size_mm * 0.6
     axis_pts = np.array(
@@ -429,41 +449,44 @@ def draw_pose_overlay(
     )
     p = proj.reshape(4, 2).astype(np.int32)
     origin = tuple(p[0])
-    cv2.line(frame_bgr, origin, tuple(p[1]), (0, 0, 255), 2)
-    cv2.line(frame_bgr, origin, tuple(p[2]), (0, 255, 0), 2)
-    cv2.line(frame_bgr, origin, tuple(p[3]), (255, 0, 0), 2)
+    cv2.line(frame, origin, tuple(p[1]), _color((0, 0, 255), is_rgb), 2)
+    cv2.line(frame, origin, tuple(p[2]), _color((0, 255, 0), is_rgb), 2)
+    cv2.line(frame, origin, tuple(p[3]), _color((255, 0, 0), is_rgb), 2)
 
     cx = int(np.mean(pts[:, 0]))
     cy = max(18, int(np.min(pts[:, 1])) - 8)
     cv2.putText(
-        frame_bgr,
+        frame,
         f"ID:{pose.tag_id} {pose.distance_mm / 10.0:.1f}cm",
         (max(4, cx - 45), cy),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.5,
-        (0, 255, 255),
+        _color((0, 255, 255), is_rgb),
         2,
     )
-    return frame_bgr
+    return frame
 
 
 def draw_debug_hud(
-    frame_bgr: np.ndarray,
+    frame: np.ndarray,
     poses: Sequence[TagPose],
     *,
     fps: float,
     frame_serial: int,
     family: str,
     tag_size_mm: float,
+    det_ms: float = 0.0,
+    is_rgb: bool = False,
 ) -> np.ndarray:
-    h, w = int(frame_bgr.shape[0]), int(frame_bgr.shape[1])
+    h, w = int(frame.shape[0]), int(frame.shape[1])
     bar_h = 74 if poses else 34
-    cv2.rectangle(frame_bgr, (0, 0), (w, min(h, bar_h)), (18, 18, 18), -1)
+    cv2.rectangle(frame, (0, 0), (w, min(h, bar_h)), (18, 18, 18), -1)
 
     status = f"Tags:{len(poses)}" if poses else "NO TAG"
-    status_color = (0, 255, 0) if poses else (0, 180, 255)
-    header = f"AprilTag[{family} {tag_size_mm:.0f}mm] FPS:{fps:4.1f} #{frame_serial} {status}"
-    cv2.putText(frame_bgr, header, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1)
+    status_color = _color((0, 255, 0) if poses else (0, 180, 255), is_rgb)
+    det_part = f" {det_ms:.1f}ms" if det_ms > 0.0 else ""
+    header = f"AprilTag[{family} {tag_size_mm:.0f}mm] FPS:{fps:4.1f}{det_part} #{frame_serial} {status}"
+    cv2.putText(frame, header, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, status_color, 1)
 
     if poses:
         primary = min(poses, key=lambda p: p.distance_mm)
@@ -475,7 +498,7 @@ def draw_debug_hud(
             f"XYZ:({primary.x_mm:+.0f},{primary.y_mm:+.0f},{primary.z_mm:.0f})mm "
             f"YPR:({primary.yaw_deg:+.1f},{primary.pitch_deg:+.1f},{primary.roll_deg:+.1f})"
         )
-        cv2.putText(frame_bgr, line2, (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1)
-        cv2.putText(frame_bgr, line3, (8, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (255, 255, 0), 1)
+        cv2.putText(frame, line2, (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1)
+        cv2.putText(frame, line3, (8, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.46, _color((255, 255, 0), is_rgb), 1)
 
-    return frame_bgr
+    return frame

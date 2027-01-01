@@ -13,7 +13,7 @@ domains:
         bytes: 2048
   vision:
     mode: process
-    cores: [1]
+    cores: [0, 1]
     critical: true
     startup_timeout_s: 15.0
     heartbeat_timeout_s: 3.0
@@ -57,9 +57,11 @@ cameras:
 
 apriltag:
   family: tag36h11
+  max_tag_id: 32
   tag_size_mm: 80.0
   hfov_deg: 65.0
-  detect_scale: 0.35
+  detect_scale: 0.33
+  cv_threads: 2
   fast_mode: true
   roi_tracking: true
   refine_subpix: true
