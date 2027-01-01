@@ -66,7 +66,6 @@ def domain_worker_main(params: dict[str, Any]) -> None:
     descriptors: list[ModuleDescriptor] = params["descriptors"]
     config_path: str = params["config_path"]
     raw_config: dict[str, Any] = params["raw_config"]
-    hb_shm_name: str = params["hb_shm_name"]
     channel_descriptors: list[dict[str, Any]] = params["channel_descriptors"]
     topology: TopologyPlan = params["topology"]
     ctl_recv = params["ctl_recv"]
@@ -111,9 +110,6 @@ def domain_worker_main(params: dict[str, Any]) -> None:
                 cfg=raw_config,
             )
             stack.callback(machine.close)
-
-            hb_shm = ShmSeqLockSlot(name=hb_shm_name, codec="bytes", create=False)
-            stack.callback(hb_shm.close, unlink=False)
 
             channels: dict[str, Any] = {}
             for info in channel_descriptors:
@@ -170,14 +166,12 @@ def domain_worker_main(params: dict[str, Any]) -> None:
             )
             runner.start()
 
-            now_ns = time.monotonic_ns()
-            hb_shm.write_heartbeat(now_ns)
             emitter.send_raw(
                 "READY",
                 {"domain": domain_spec.name, "modules": [d.name for d in descriptors]},
             )
 
-            last_hb_ns = [now_ns]
+            last_hb_ns = [time.monotonic_ns()]
             ctl_queue = CmdQueue(maxlen=16)
 
             def _should_stop() -> bool:
@@ -192,10 +186,10 @@ def domain_worker_main(params: dict[str, Any]) -> None:
                 for ep in cmd_endpoints:
                     ep.pull()
 
-            def _on_heartbeat(any_work: bool) -> None:
+            def _on_heartbeat(_any_work: bool) -> None:
                 cur_ns = time.monotonic_ns()
-                if any_work or (cur_ns - last_hb_ns[0]) >= 100_000_000:
-                    hb_shm.write_heartbeat(cur_ns)
+                if (cur_ns - last_hb_ns[0]) >= 100_000_000:
+                    emitter.send_raw("HB", cur_ns)
                     last_hb_ns[0] = cur_ns
 
             runner.run_loop(

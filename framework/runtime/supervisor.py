@@ -55,7 +55,7 @@ class _ProcessDomainHandle:
         self._raw_config = raw_config
         self._topology = topology
         self._ctx = multiprocessing.get_context("spawn")
-        self._hb_shm: Optional[ShmSeqLockSlot[Any]] = None
+        self._last_hb_ns: int = 0
         self._ctl_send: Optional[PipeCmdSender] = None
         self._evt_recv: Optional[PipeEventReceiver] = None
         self._proc = None
@@ -71,14 +71,6 @@ class _ProcessDomainHandle:
 
         child_conns_to_close: list[Any] = []
         try:
-            self._hb_shm = ShmSeqLockSlot(
-                size=64,
-                codec="bytes",
-                name=f"zw_hb_{self.spec.name}_{os.getpid()}_{time.monotonic_ns() & 0xFFFFFFFF:08x}",
-                create=True,
-            )
-            self._owned_shms.append(self._hb_shm)
-
             ctl_recv_conn, ctl_send_conn = self._ctx.Pipe(duplex=False)
             child_conns_to_close.append(ctl_recv_conn)
             self._ctl_send = PipeCmdSender(ctl_send_conn)
@@ -139,7 +131,6 @@ class _ProcessDomainHandle:
                 "descriptors": self._descriptors,
                 "config_path": self._config_path,
                 "raw_config": self._raw_config,
-                "hb_shm_name": self._hb_shm.name,
                 "channel_descriptors": worker_channel_descriptors,
                 "topology": self._topology,
                 "ctl_recv": ctl_recv_conn,
@@ -178,6 +169,7 @@ class _ProcessDomainHandle:
                         f"Domain '{self.spec.name}' failed during startup:\n{payload}"
                     )
                 elif kind == "READY":
+                    self._last_hb_ns = time.monotonic_ns()
                     ready = True
                     break
                 msg = self._evt_recv.poll_once(timeout=0.0)
@@ -204,15 +196,19 @@ class _ProcessDomainHandle:
     def exitcode(self) -> Optional[int]:
         return self._proc.exitcode if self._proc is not None else None
 
+    @property
+    def last_heartbeat_ns(self) -> int:
+        return self._last_hb_ns
+
+    def _on_heartbeat(self, _ts: Any) -> None:
+        self._last_hb_ns = time.monotonic_ns()
+
     def is_healthy(self, now_ns: Optional[int] = None) -> bool:
-        if not self.is_alive() or self._hb_shm is None:
-            return False
-        hb_ns = self._hb_shm.read_heartbeat_ns()
-        if hb_ns <= 0:
+        if not self.is_alive() or self._last_hb_ns <= 0:
             return False
         now = time.monotonic_ns() if now_ns is None else int(now_ns)
         timeout_ns = int(self.spec.heartbeat_timeout_s * 1_000_000_000)
-        return (now - hb_ns) < timeout_ns
+        return (now - self._last_hb_ns) < timeout_ns
 
     def poll(self, *, event_bus: Any = None) -> int:
         if self._evt_recv is None:
@@ -221,6 +217,7 @@ class _ProcessDomainHandle:
             event_bus=event_bus,
             on_log=lambda msg: log_print(f"[{self.spec.name}] {msg}"),
             on_error=lambda err: logger.error("Domain '%s' error:\n%s", self.spec.name, err),
+            on_heartbeat=self._on_heartbeat,
         )
 
     def stop(self) -> None:
@@ -259,7 +256,7 @@ class _ProcessDomainHandle:
             self._owned_shms.clear()
         self.channels.clear()
         self.writer_cmd_senders.clear()
-        self._hb_shm = None
+        self._last_hb_ns = 0
 
 
 class DomainSupervisor:

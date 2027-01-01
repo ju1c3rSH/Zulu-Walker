@@ -159,6 +159,7 @@ class PipeEventReceiver:
         event_bus: Any = None,
         on_log: Optional[Callable[[Any], None]] = None,
         on_error: Optional[Callable[[Any], None]] = None,
+        on_heartbeat: Optional[Callable[[Any], None]] = None,
         max_msgs: int = 256,
         max_time_ns: int = 2_000_000,
     ) -> int:
@@ -186,6 +187,8 @@ class PipeEventReceiver:
                 on_log(payload)
             elif kind == "ERROR" and callable(on_error):
                 on_error(payload)
+            elif kind == "HB" and callable(on_heartbeat):
+                on_heartbeat(payload)
         return count
 
     def poll_once(self, timeout: float = 0.0) -> Optional[tuple[str, Any]]:

@@ -200,9 +200,16 @@ def test_domain_supervisor_runs_process_domain_and_panel_feed(tmp_path) -> None:
         tick()
         assert compose_calls == 1
 
-        hb = sup._processes["perception"]._hb_shm.read_heartbeat_ns()
+        handle = sup._processes["perception"]
+        hb = handle.last_heartbeat_ns
         assert hb > 0
-        assert sup.all_healthy(now_ns=hb + 5_000_000_000) is False
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and handle.last_heartbeat_ns == hb:
+            sup.poll()
+            time.sleep(0.02)
+        hb2 = handle.last_heartbeat_ns
+        assert hb2 > hb
+        assert sup.all_healthy(now_ns=hb2 + 5_000_000_000) is False
     finally:
         sup.stop_all()
 
