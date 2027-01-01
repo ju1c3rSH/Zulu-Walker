@@ -13,6 +13,7 @@ from apps.apriltag_pose.logic import (
     CameraIntrinsics,
     PoseSmoother,
     TagPose,
+    compute_tracking_roi,
     detect_apriltags,
     draw_debug_hud,
     draw_pose_overlay,
@@ -326,3 +327,32 @@ def test_downscaled_detection_preserves_pnp_accuracy(detect_scale: float, is_rgb
 
     with pytest.raises(ValueError):
         detect_apriltags(img, make_aruco_detector("tag36h11"), detect_scale=0.0)
+
+
+def test_roi_tracking_and_miss_fallback() -> None:
+    width, height = 640, 480
+    tag_size_mm = 80.0
+    intr = CameraIntrinsics.from_fov(width, height, hfov_deg=65.0)
+    img = _render_synthetic_tag_view(
+        tag_id=7,
+        tag_size_mm=tag_size_mm,
+        intrinsics=intr,
+        width=width,
+        height=height,
+        tvec_mm=(110.0, -45.0, 520.0),
+    )
+    det = make_aruco_detector("tag36h11", fast_mode=True)
+    tags_full = detect_apriltags(img, det, detect_scale=0.35, refine_subpix=True)
+    assert len(tags_full) == 1
+    roi = compute_tracking_roi(tags_full, width, height)
+    assert roi is not None
+
+    tags_roi = detect_apriltags(img, det, detect_scale=0.35, refine_subpix=True, roi=roi)
+    assert len(tags_roi) == 1
+    pose = solve_apriltag_pose(tags_roi[0]["corners"], tag_size_mm, intr, tag_id=7)
+    assert math.isclose(pose.x_mm, 110.0, abs_tol=6.0)
+    assert math.isclose(pose.z_mm, 520.0, abs_tol=12.0)
+
+    tags_miss_fallback = detect_apriltags(img, det, detect_scale=0.35, refine_subpix=True, roi=(0, 0, 120, 120))
+    assert len(tags_miss_fallback) == 1
+    assert tags_miss_fallback[0]["tag_id"] == 7

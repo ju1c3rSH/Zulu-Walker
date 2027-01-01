@@ -8,6 +8,7 @@ import numpy as np
 from apps.apriltag_pose.logic import (
     CameraIntrinsics,
     TagPose,
+    compute_tracking_roi,
     detect_apriltags,
     draw_debug_hud,
     draw_pose_overlay,
@@ -29,8 +30,10 @@ class AprilTagVisionModule:
         self._sinks: Optional[SinkGroup] = None
         self._family: str = "tag36h11"
         self._tag_size_mm: float = 80.0
-        self._detect_scale: float = 0.5
+        self._detect_scale: float = 0.35
         self._refine_subpix: bool = True
+        self._roi_tracking: bool = True
+        self._tracking_roi: Optional[tuple[int, int, int, int]] = None
         self._at_cfg: dict[str, Any] = {}
         self._render_overlay: bool = True
         self._render_interval_s: float = 0.0
@@ -45,10 +48,12 @@ class AprilTagVisionModule:
         self._at_cfg = dict(cfg.get("apriltag") or {})
         self._family = str(self._at_cfg.get("family", "tag36h11"))
         self._tag_size_mm = float(self._at_cfg.get("tag_size_mm", 80.0))
-        self._detect_scale = float(self._at_cfg.get("detect_scale", 0.5))
+        self._detect_scale = float(self._at_cfg.get("detect_scale", 0.35))
         self._refine_subpix = bool(self._at_cfg.get("refine_subpix", True))
+        self._roi_tracking = bool(self._at_cfg.get("roi_tracking", True))
         self._render_overlay = bool(self._at_cfg.get("render_overlay", True))
-        self._detector = make_aruco_detector(self._family)
+        fast_mode = bool(self._at_cfg.get("fast_mode", True))
+        self._detector = make_aruco_detector(self._family, fast_mode=fast_mode)
 
         cameras = cfg.get("cameras") or []
         cam_id = str(self._at_cfg.get("camera_id") or (cameras[0]["camera_id"] if cameras else "main"))
@@ -68,6 +73,7 @@ class AprilTagVisionModule:
         local_display = getattr(ctx.machine, "display", None)
         if self._frame_writer is None and local_display is not None and bool(cfg.get("display_enabled", True)):
             self._sinks.add(MaixLcdSink(local_display, interval_ms=interval_ms))
+        self._tracking_roi = None
         self._fps_win_t0 = time.monotonic()
         self._fps_win_count = 0
 
@@ -95,6 +101,7 @@ class AprilTagVisionModule:
         fps = self._update_fps()
         h, w = int(frame.shape[0]), int(frame.shape[1])
 
+        roi = self._tracking_roi if self._roi_tracking else None
         rgb = getattr(self._camera, "_last_rgb", None)
         if isinstance(rgb, np.ndarray) and rgb.shape[:2] == (h, w):
             tags = detect_apriltags(
@@ -103,6 +110,7 @@ class AprilTagVisionModule:
                 detect_scale=self._detect_scale,
                 is_rgb=True,
                 refine_subpix=self._refine_subpix,
+                roi=roi,
             )
         else:
             tags = detect_apriltags(
@@ -111,7 +119,9 @@ class AprilTagVisionModule:
                 detect_scale=self._detect_scale,
                 is_rgb=False,
                 refine_subpix=self._refine_subpix,
+                roi=roi,
             )
+        self._tracking_roi = compute_tracking_roi(tags, w, h) if self._roi_tracking else None
 
         if self._obs_writer is not None:
             self._obs_writer.publish(
@@ -169,3 +179,4 @@ class AprilTagVisionModule:
         self._obs_writer = None
         self._frame_writer = None
         self._sinks = None
+        self._tracking_roi = None

@@ -43,7 +43,7 @@ links:
 
 debug_console_enabled: false
 display_enabled: true
-display_show_interval_ms: 40
+display_show_interval_ms: 50
 
 cameras:
   - camera_id: "main"
@@ -59,7 +59,9 @@ apriltag:
   family: tag36h11
   tag_size_mm: 80.0
   hfov_deg: 65.0
-  detect_scale: 0.5
+  detect_scale: 0.35
+  fast_mode: true
+  roi_tracking: true
   refine_subpix: true
   target_id: null
   ema_alpha: 0.35

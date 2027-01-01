@@ -59,6 +59,8 @@ apriltag:
   tag_size_mm: 80.0
   hfov_deg: 65.0
   detect_scale: 0.5
+  fast_mode: true
+  roi_tracking: true
   refine_subpix: true
   target_id: null
   ema_alpha: 0.35
