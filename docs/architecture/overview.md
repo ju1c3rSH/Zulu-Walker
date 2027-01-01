@@ -1,75 +1,41 @@
 # Architecture Overview
 
-Zulu-Walker uses a **three-layer architecture** that separates reusable infrastructure from application logic, making it easy to adapt for different robots and use cases.
+Zulu-Walker is a declarative, multi-domain Python scheduling and vision-control framework. Every workload—from camera capture and detection to pose estimation, battery telemetry, and desktop HUD—is a `RuntimeModule` wired through YAML configuration (`domains`, `modules`, `links`).
 
-## Three-Layer Design
+> **Scope note**: This document describes the current `main` architecture. Older competition branches use the legacy `AppCoordinator` / `ModuleManager` layout (see [`docs/archive/legacy_architecture/`](../archive/legacy_architecture/)).
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                    app/  (your code)                      │
-│  Application logic, mission coordination, custom states  │
-│  Write your own coordinator, main.py, state machines     │
-├─────────────────────────────────────────────────────────┤
-│                 modules/  (optional, reusable)            │
-│  Camera pipeline (zw_opencv_module)                       │
-│  UART communication (zw_uart_module)                      │
-│  Third-party or custom modules                            │
-├─────────────────────────────────────────────────────────┤
-│                framework/  (reusable core)                  │
-│  EventBus · StateMachine · ModuleManager · HAL            │
-└─────────────────────────────────────────────────────────┘
+## Four-Layer Structure
+
+Dependencies flow strictly downward. `framework/` never imports `modules/`, `app/`, or `apps/` (enforced by `scripts/check_platform_isolation.py`).
+
+```text
+apps/        Self-contained applications & demos (apriltag_pose, example_tracker)
+app/         Thin bootstrap entrypoints (app/main.py -> framework/runtime/bootstrap.py)
+modules/     Reusable domain modules (vision, desktop panel, UART v2.1, battery, WiFi)
+framework/   Core runtime: DomainSupervisor, IPC, HAL, inference kernel, HUD, FSM
 ```
 
-## Data Flow
+## Boot & Execution Flow
 
-```
-                  project_config.yaml
-                         │
-              Machine.create(config)
-                         │
-            ┌────────────┼────────────┐
-            ▼            ▼            ▼
-      CameraHub      UART         AIInference
-      Display
-            │
-            ▼
-    ModuleManager.load("module_name")
-            │
-     ┌──────┴──────┐
-     ▼             ▼
-  init() → start() → loop() → stop()
+1. **Entrypoint**: `main.py` (MaixVision) or `run.py main --config <yaml>` invokes `app/main.py`, which delegates to `framework/runtime/bootstrap.py`.
+2. **Plan & Topology Validation**: `build_runtime_plan()` parses `domains`, `modules`, and `links`, resolves `module.yaml` descriptors across `modules/` and `apps/`, validates codecs and HAL resource ownership (`validate_topology()`), and fails fast before any process starts.
+3. **Domain Startup (`DomainSupervisor`)**:
+   - `in_process` domain (typically `core`) initializes its declared HAL resources via `Machine.create_for_domain()` and runs modules on the host loop.
+   - `process` / `thread` domains (typically `vision`) spawn isolated workers, allocate only their own HAL resources (e.g., `cameras`, `display`), and signal `"READY"` over the event pipe.
+4. **Steady-State Loop**:
+   - Workers exchange latest-value data over lock-free shared memory (`slot`, `frame_slot`), commands over MPSC pipes (`cmd_queue`), and events/logs/10 Hz heartbeats over the event pipe (`event_bridge`).
+   - `DomainSupervisor.poll()` drains worker events and checks liveness against `heartbeat_timeout_s`.
 
-    Main Loop (~300 Hz):
-    ┌──────────────────────────────┐
-    │  for module in modules:      │
-    │    module.loop()             │
-    │  coordinator.loop()          │
-    │    → drain events            │
-    │    → update state machine    │
-    │  display.show(frame)         │
-    │  time.sleep(0.00333)         │
-    └──────────────────────────────┘
-```
+## Design Principles
 
-## Key Design Decisions
+- **Fail-fast over silent fallback**: Missing inference engines, bad configs, invalid codecs, or dead critical domains raise immediately rather than degrading silently.
+- **Per-domain resource isolation**: A domain only instantiates the HAL resources it declares in YAML (`resources: [cameras, display]`).
+- **Headless testability**: Pure algorithms (`logic.py`) and HUD layouts (`framework/ui/`) have zero hardware dependencies and run under `pytest` with `platform: mock`.
+- **Explicit packaging closure**: `deploy/maixcam/app.yaml` lists every file packaged by `maixpack`, verified by `scripts/check_package.py`.
 
-| Decision | Rationale |
-|----------|-----------|
-| **HAL interfaces as Protocols** | Structural subtyping — mock objects pass `isinstance` checks without inheritance, easy to test |
-| **Platform singleton (CameraHub)** | Single `open`/`get` point for all cameras, platform-agnostic |
-| **Display owned by main loop** | Not by VisionManager — `show()` returns `bool` to signal exit |
-| **ModuleManager lifecycle** | All modules follow `init(machine, event_bus)` → `start()` → `loop()` → `stop()` |
-| **State machine in main thread** | No multi-threaded state access issues; events are queued and consumed synchronously |
-| **Mock platform default** | Framework works out of the box with `pip install numpy pyyaml && python run.py` |
-| **Zero hard dependencies** | Core needs only `numpy` + `pyyaml`. cv2, serial, maix are optional platform extras |
+## Related Docs
 
-## When to Use Each Layer
-
-### framework/ — always included
-This is your foundation. Import from `framework.event_bus`, `framework.state_machine`, `framework.hal`, `framework.module_manager` directly.
-
-### modules/ — optional, mix and match
-Pre-built modules that provide common robot capabilities. Include only what you need. Each module is discoverable by `ModuleManager` by its package name under `modules/`.
-
-### app/ — you write this
-Your application code. Reference examples in the [Building Applications](building_apps.md) guide.
+- [Multi-Domain Runtime & IPC](runtime.md)
+- [Hardware Abstraction Layer (HAL)](hal.md)
+- [Building Applications](building_apps.md)
+- [Inference Kernel Spec](inference/README.md)
