@@ -1,0 +1,6 @@
+name: example_tracker
+entrypoint: apps.example_tracker.module:TrackerModule
+default_domain: core
+hal_requires: []
+hal_optional: []
+depends_on: []

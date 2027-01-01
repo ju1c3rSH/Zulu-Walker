@@ -10,6 +10,7 @@ import yaml
 from framework.runtime.descriptor import DomainContext, ModuleDescriptor, RuntimeModule
 
 _DEFAULT_MODULES_DIR = Path(__file__).resolve().parents[2] / "modules"
+_DEFAULT_APPS_DIR = Path(__file__).resolve().parents[2] / "apps"
 _ENTRY_POINT_GROUP = "zulu.modules"
 
 
@@ -52,8 +53,13 @@ def discover_module_descriptor(
     overrides: Optional[dict[str, Any]] = None,
 ) -> ModuleDescriptor:
     """Resolve module metadata without importing any module Python code."""
-    base_dir = modules_dir or _DEFAULT_MODULES_DIR
-    yaml_path = base_dir / name / "module.yaml"
+    search_dirs = [modules_dir] if modules_dir is not None else [_DEFAULT_MODULES_DIR, _DEFAULT_APPS_DIR]
+    matches = [d / name / "module.yaml" for d in search_dirs if (d / name / "module.yaml").is_file()]
+    if len(matches) > 1:
+        raise ValueError(
+            f"Ambiguous module '{name}': found module.yaml in multiple directories: {[str(m) for m in matches]}"
+        )
+    yaml_path = matches[0] if matches else search_dirs[0] / name / "module.yaml"
 
     if yaml_path.is_file():
         raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
@@ -78,7 +84,7 @@ def discover_module_descriptor(
             return ModuleDescriptor(name=name, entrypoint=ep.value)
 
     raise FileNotFoundError(
-        f"Module '{name}' has no module.yaml, inline entrypoint, or entry_point under {base_dir}"
+        f"Module '{name}' has no module.yaml, inline entrypoint, or entry_point under {[str(d) for d in search_dirs]}"
     )
 
 

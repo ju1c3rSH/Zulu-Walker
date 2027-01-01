@@ -30,7 +30,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Iterator
 
-LOCAL_PREFIXES = ("framework", "utils", "modules", "app")
+LOCAL_PREFIXES = ("framework", "utils", "modules", "app", "apps")
 
 
 @lru_cache(maxsize=1024)
@@ -254,8 +254,18 @@ def _check_project_config(manifest: Path, root: Path, listed: set[str]) -> list[
             continue
         if not mod_id:
             continue
-        yaml_rel = f"modules/{mod_id}/module.yaml"
-        if _exists(root, yaml_rel):
+        yaml_candidates = [
+            f"modules/{mod_id}/module.yaml",
+            f"apps/{mod_id}/module.yaml",
+        ]
+        found_yamls = [rel for rel in yaml_candidates if _exists(root, rel)]
+        if len(found_yamls) > 1:
+            problems.append(
+                f"project_config.yaml enables {mod_id!r}, which exists in both modules/ and apps/"
+            )
+            continue
+        yaml_rel = found_yamls[0] if found_yamls else yaml_candidates[0]
+        if found_yamls:
             meta = yaml.safe_load((root / yaml_rel).read_text(encoding="utf-8")) or {}
             platforms = meta.get("platforms") or []
             if platform and platforms and platform not in platforms:
