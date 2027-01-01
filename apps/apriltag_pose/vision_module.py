@@ -3,6 +3,8 @@ from __future__ import annotations
 import time
 from typing import Any, Optional
 
+import numpy as np
+
 from apps.apriltag_pose.logic import (
     CameraIntrinsics,
     TagPose,
@@ -27,8 +29,12 @@ class AprilTagVisionModule:
         self._sinks: Optional[SinkGroup] = None
         self._family: str = "tag36h11"
         self._tag_size_mm: float = 80.0
+        self._detect_scale: float = 0.5
+        self._refine_subpix: bool = True
         self._at_cfg: dict[str, Any] = {}
         self._render_overlay: bool = True
+        self._render_interval_s: float = 0.0
+        self._last_render_at: float = 0.0
         self._last_serial: int = 0
         self._fps: float = 0.0
         self._fps_win_t0: float = 0.0
@@ -39,6 +45,8 @@ class AprilTagVisionModule:
         self._at_cfg = dict(cfg.get("apriltag") or {})
         self._family = str(self._at_cfg.get("family", "tag36h11"))
         self._tag_size_mm = float(self._at_cfg.get("tag_size_mm", 80.0))
+        self._detect_scale = float(self._at_cfg.get("detect_scale", 0.5))
+        self._refine_subpix = bool(self._at_cfg.get("refine_subpix", True))
         self._render_overlay = bool(self._at_cfg.get("render_overlay", True))
         self._detector = make_aruco_detector(self._family)
 
@@ -55,9 +63,10 @@ class AprilTagVisionModule:
             ctx.channels.frame_writer("preview_frm") if "preview_frm" in ctx.channels else None
         )
         self._sinks = SinkGroup()
+        interval_ms = cfg.get("display_show_interval_ms")
+        self._render_interval_s = max(0.0, float(interval_ms) / 1000.0) if interval_ms else 0.0
         local_display = getattr(ctx.machine, "display", None)
         if self._frame_writer is None and local_display is not None and bool(cfg.get("display_enabled", True)):
-            interval_ms = cfg.get("display_show_interval_ms")
             self._sinks.add(MaixLcdSink(local_display, interval_ms=interval_ms))
         self._fps_win_t0 = time.monotonic()
         self._fps_win_count = 0
@@ -86,7 +95,24 @@ class AprilTagVisionModule:
         fps = self._update_fps()
         h, w = int(frame.shape[0]), int(frame.shape[1])
 
-        tags = detect_apriltags(frame, self._detector)
+        rgb = getattr(self._camera, "_last_rgb", None)
+        if isinstance(rgb, np.ndarray) and rgb.shape[:2] == (h, w):
+            tags = detect_apriltags(
+                rgb,
+                self._detector,
+                detect_scale=self._detect_scale,
+                is_rgb=True,
+                refine_subpix=self._refine_subpix,
+            )
+        else:
+            tags = detect_apriltags(
+                frame,
+                self._detector,
+                detect_scale=self._detect_scale,
+                is_rgb=False,
+                refine_subpix=self._refine_subpix,
+            )
+
         if self._obs_writer is not None:
             self._obs_writer.publish(
                 {
@@ -99,11 +125,14 @@ class AprilTagVisionModule:
                 hb_ns=time.monotonic_ns(),
             )
 
-        need_render = self._frame_writer is not None or (
-            self._sinks is not None and bool(getattr(self._sinks, "_sinks", ()))
-        )
-        if need_render:
-            vis = frame.copy() if self._render_overlay else frame
+        has_sink = self._sinks is not None and bool(getattr(self._sinks, "_sinks", ()))
+        if self._frame_writer is not None or has_sink:
+            now = time.monotonic()
+            if self._render_interval_s > 0.0 and (now - self._last_render_at) < self._render_interval_s:
+                return True
+            self._last_render_at = now
+
+            vis = np.ascontiguousarray(frame) if self._render_overlay else frame
             if self._render_overlay:
                 poses: list[TagPose] = []
                 if tags:

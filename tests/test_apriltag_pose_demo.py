@@ -290,3 +290,39 @@ def test_screen_target_canvas_roundtrip_detection() -> None:
     tags = detect_apriltags(canvas, make_aruco_detector("tag36h11"))
     assert len(tags) == 1
     assert tags[0]["tag_id"] == 12
+
+
+@pytest.mark.parametrize("detect_scale,is_rgb", [(0.5, False), (0.5, True)])
+def test_downscaled_detection_preserves_pnp_accuracy(detect_scale: float, is_rgb: bool) -> None:
+    width, height = 640, 480
+    tag_size_mm = 80.0
+    intr = CameraIntrinsics.from_fov(width, height, hfov_deg=65.0)
+    gt_t = (110.0, -45.0, 520.0)
+    img = _render_synthetic_tag_view(
+        tag_id=7,
+        tag_size_mm=tag_size_mm,
+        intrinsics=intr,
+        width=width,
+        height=height,
+        tvec_mm=gt_t,
+        yaw_deg=18.0,
+        pitch_deg=-10.0,
+        roll_deg=12.0,
+    )
+    src = cv2.cvtColor(img, cv2.COLOR_BGR2RGB) if is_rgb else img
+    tags = detect_apriltags(
+        src,
+        make_aruco_detector("tag36h11"),
+        detect_scale=detect_scale,
+        is_rgb=is_rgb,
+        refine_subpix=True,
+    )
+    assert len(tags) == 1
+    assert tags[0]["tag_id"] == 7
+    pose = solve_apriltag_pose(tags[0]["corners"], tag_size_mm, intr, tag_id=7)
+    assert math.isclose(pose.x_mm, gt_t[0], abs_tol=6.0)
+    assert math.isclose(pose.y_mm, gt_t[1], abs_tol=6.0)
+    assert math.isclose(pose.z_mm, gt_t[2], abs_tol=12.0)
+
+    with pytest.raises(ValueError):
+        detect_apriltags(img, make_aruco_detector("tag36h11"), detect_scale=0.0)

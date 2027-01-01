@@ -58,6 +58,8 @@ apriltag:
   family: tag36h11
   tag_size_mm: 80.0
   hfov_deg: 65.0
+  detect_scale: 0.5
+  refine_subpix: true
   target_id: null
   ema_alpha: 0.35
   log_interval_s: 0.25

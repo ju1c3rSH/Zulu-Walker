@@ -13,6 +13,8 @@ _APRILTAG_DICTS = {
     "tag16h5": cv2.aruco.DICT_APRILTAG_16h5,
 }
 
+_SUBPIX_CRITERIA = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 0.05)
+
 
 @dataclass(frozen=True, slots=True)
 class CameraIntrinsics:
@@ -108,26 +110,61 @@ def make_aruco_detector(family: str = "tag36h11") -> cv2.aruco.ArucoDetector:
         raise ValueError(f"Unsupported AprilTag family {family!r}; expected {sorted(_APRILTAG_DICTS)}")
     dictionary = cv2.aruco.getPredefinedDictionary(_APRILTAG_DICTS[family])
     params = cv2.aruco.DetectorParameters()
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    params.adaptiveThreshWinSizeMin = 7
+    params.adaptiveThreshWinSizeMax = 21
+    params.adaptiveThreshWinSizeStep = 14
+    params.minMarkerPerimeterRate = 0.04
+    params.polygonalApproxAccuracyRate = 0.05
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE
     return cv2.aruco.ArucoDetector(dictionary, params)
 
 
 def detect_apriltags(
-    frame_bgr: np.ndarray,
+    frame: np.ndarray,
     detector: cv2.aruco.ArucoDetector,
+    *,
+    detect_scale: float = 1.0,
+    is_rgb: bool = False,
+    refine_subpix: bool = True,
 ) -> list[dict[str, Any]]:
-    if frame_bgr.ndim == 3:
-        gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-    elif frame_bgr.ndim == 2:
-        gray = frame_bgr
+    if not (0.0 < detect_scale <= 1.0):
+        raise ValueError(f"detect_scale must be in (0, 1], got {detect_scale}")
+    if frame.ndim == 3:
+        code = cv2.COLOR_RGB2GRAY if is_rgb else cv2.COLOR_BGR2GRAY
+        gray = cv2.cvtColor(frame, code)
+    elif frame.ndim == 2:
+        gray = frame
     else:
-        raise ValueError(f"Expected 2D or 3D image, got shape {frame_bgr.shape}")
-    corners_list, ids, _ = detector.detectMarkers(gray)
+        raise ValueError(f"Expected 2D or 3D image, got shape {frame.shape}")
+
+    if detect_scale < 1.0:
+        det_gray = cv2.resize(
+            gray,
+            None,
+            fx=detect_scale,
+            fy=detect_scale,
+            interpolation=cv2.INTER_LINEAR,
+        )
+    else:
+        det_gray = gray
+
+    corners_list, ids, _ = detector.detectMarkers(det_gray)
     if ids is None or len(ids) == 0:
         return []
+
+    inv_scale = 1.0 / detect_scale
+    h, w = int(gray.shape[0]), int(gray.shape[1])
     out: list[dict[str, Any]] = []
     for marker_corners, marker_id in zip(corners_list, ids.flatten()):
-        pts = marker_corners.reshape(4, 2)
+        pts = marker_corners.reshape(4, 2).astype(np.float32)
+        if detect_scale < 1.0:
+            pts *= inv_scale
+            pts[:, 0] = np.clip(pts[:, 0], 0.0, float(w - 1))
+            pts[:, 1] = np.clip(pts[:, 1], 0.0, float(h - 1))
+        if refine_subpix:
+            refined = pts.reshape(-1, 1, 2)
+            cv2.cornerSubPix(gray, refined, (5, 5), (-1, -1), _SUBPIX_CRITERIA)
+            pts = refined.reshape(4, 2)
         out.append({
             "tag_id": int(marker_id),
             "corners": [[float(x), float(y)] for x, y in pts],
