@@ -37,13 +37,11 @@ exclude:
 
 files:
   - app\__init__.py
-  - app\coordinator.py
   - app\main.py
   - framework\__init__.py
   - framework\cmd_queue.py
   - framework\event_bus.py
   - framework\log.py
-  - framework\module_manager.py
   - framework\runtime\__init__.py
   - framework\runtime\channels.py
   - framework\runtime\config.py
@@ -51,6 +49,8 @@ files:
   - framework\runtime\loader.py
   - framework\runtime\resources.py
   - framework\runtime\spec.py
+  - framework\runtime\bootstrap.py
+  - framework\runtime\runner.py
   - framework\runtime\supervisor.py
   - framework\runtime\topology.py
   - framework\runtime\worker.py
